@@ -2,6 +2,8 @@ import React, { useEffect, useState, useContext } from 'react';
 import { AuthContext } from '../context/AuthContext';
 
 const PAYMENT_LABELS = {
+  cod_pending: 'Cash on delivery',
+  payment_pending: 'Awaiting online payment',
   pending: 'Payment pending',
   paid: 'Paid',
   failed: 'Payment failed',
@@ -46,6 +48,25 @@ const AdminOrders = () => {
     };
     fetchOrders();
   }, [user]);
+
+  const markRefunded = async (id) => {
+    if (!user?.token) return;
+    if (!window.confirm('Confirm you have refunded this customer in the Razorpay dashboard?')) return;
+    const res = await fetch(`/api/orders/${id}/refunded`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setOrders(orders.map(order => order._id === id ? { ...order, paymentStatus: 'refunded' } : order));
+      setSuccessMessage('Refund marked as done.');
+      setErrorMessage('');
+      setTimeout(() => setSuccessMessage(''), 3000);
+    } else {
+      setErrorMessage(data.message || 'Could not update the refund');
+      setSuccessMessage('');
+    }
+  };
 
   const updateStatus = async (id, status) => {
     if (!user?.token) return;
@@ -113,11 +134,17 @@ const AdminOrders = () => {
                   <div style={{ fontSize: '0.85rem', color: order.paymentStatus === 'refund_pending' ? '#b91c1c' : '#6b7280' }}>
                     {PAYMENT_LABELS[order.paymentStatus] || 'Pending'}
                   </div>
+                  {order.paymentStatus === 'refund_pending' && (
+                    <button type="button" onClick={() => markRefunded(order._id)}
+                      style={{ marginTop: 6, padding: '6px 10px', border: '1px solid #b91c1c', borderRadius: 8, background: '#fff', color: '#b91c1c', cursor: 'pointer' }}>
+                      Mark refund done
+                    </button>
+                  )}
                 </td>
                 <td style={tdStyle}>
                   <select 
                     value={order.status}
-                    disabled={order.status === 'cancelled'}
+                    disabled={order.status === 'cancelled' || order.status === 'delivered'}
                     onChange={(e) => updateStatus(order._id, e.target.value)}
                     style={{ background: '#f8fafc', color: '#111827', padding: '8px 10px', border: '1px solid #d1d5db', borderRadius: '8px', outline: 'none' }}
                   >

@@ -13,11 +13,16 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "seed": "node seed.js",
-    "test": "node --test test/phase1.test.js test/slots.test.js",
-    "test:integration": "node --test test/phase2.integration.test.js test/phase3.integration.test.js"
+    "test": "node --test test/phase1.test.js test/slots.test.js test/hardening.test.js",
+    "test:integration": "node --test test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js",
+    "test:http": "node --test test/http.test.js",
+    "check-env": "node scripts/check-env.js",
+    "migrate:phase2": "node scripts/migrate-phase2.js",
+    "backup": "node scripts/backup.js",
+    "smoke": "node scripts/smoke.js",
+    "create-admin": "node scripts/create-admin.js"
   },
   "dependencies": {
-    "bcrypt": "^6.0.0",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^1.41.3",
     "compression": "^1.7.4",
@@ -25,6 +30,7 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.2",
+    "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.7.4",
     "multer": "^2.2.0",
@@ -37,5 +43,8 @@
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

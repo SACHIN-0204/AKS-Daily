@@ -1,13 +1,18 @@
 import React, { useContext, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { orderRef } from "../utils/orderLabels";
 import { useT } from "../i18n/LanguageContext";
 import "../styles/product.css";
 
 const Profile = () => {
-  const { user } = useContext(AuthContext);
+  const { user, logout } = useContext(AuthContext);
+  const navigate = useNavigate();
   const { t, tm, tOr } = useT();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteText, setDeleteText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -15,6 +20,26 @@ const Profile = () => {
   const [addressNote, setAddressNote] = useState("");
 
   const token = user?.token;
+
+  const deleteAccount = async () => {
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const res = await fetch("/api/me", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ confirm: deleteText }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "Something went wrong. Please try again.");
+      logout();
+      navigate("/");
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   useEffect(() => {
     if (!token) return;
@@ -140,6 +165,24 @@ const Profile = () => {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="product-detail-card" style={{ marginTop: 16 }}>
+        <h2>{t("profile.deleteTitle")}</h2>
+        <p>{t("profile.deleteText")}</p>
+        {!deleteOpen ? (
+          <button type="button" className="back-link" onClick={() => setDeleteOpen(true)}>{t("profile.deleteButton")}</button>
+        ) : (
+          <div>
+            <label htmlFor="delete-confirm">{t("profile.deleteType")}</label>
+            <input id="delete-confirm" value={deleteText} onChange={(e) => setDeleteText(e.target.value)} autoComplete="off" />
+            {deleteError && <p className="product-error">{tm(deleteError)}</p>}
+            <button type="button" className="view-details-button" disabled={deleting || deleteText !== "DELETE"} onClick={deleteAccount}>
+              {deleting ? t("profile.deleting") : t("profile.deleteConfirm")}
+            </button>{" "}
+            <button type="button" className="back-link" onClick={() => { setDeleteOpen(false); setDeleteText(""); setDeleteError(""); }}>{t("profile.deleteCancel")}</button>
           </div>
         )}
       </div>

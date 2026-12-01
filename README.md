@@ -50,7 +50,7 @@ Test the platform rapidly featuring beautiful dummy products (Unsplash) and auto
 ```bash
 npm run seed
 ```
-> **Seed Admin Access:** Email: `admin@shopnest.com` | Password: `password123`
+> **Seed Admin Access:** set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (10+ characters) in `backend/.env` first; the seed refuses to run without them. The seed **deletes all existing data**, so use it only on a fresh development database. For a real store create your admin with `ADMIN_PASSWORD=... npm --prefix backend run create-admin -- you@example.com "Your Name"`.
 
 ### 3️⃣ Run Servers Start
 Run this single command at the root to bind the Backend (Port 5000) and Frontend (Port 3000) natively:

@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
+const Order = require("../models/Order");
+const PhoneOtp = require("../models/PhoneOtp");
 const { normalizePhone } = require("../utils/phone");
 
 const MAX_ADDRESSES = 5;
@@ -114,4 +116,45 @@ const deleteAddress = async (req, res) => {
     }
 };
 
-module.exports = { getMe, updateMe, listAddresses, addAddress, updateAddress, deleteAddress, parseAddress, MAX_ADDRESSES };
+// @desc    Customer deletes their own account (Google Play and the DPDP Act expect this to be possible)
+// @route   DELETE /api/me        body: { confirm: "DELETE" }
+// Orders are kept for the store's accounting, but every personal detail on them is removed, and the
+// account row is emptied so the same phone number or email can sign up again later.
+const ACTIVE_STATUSES = ["pending", "confirmed", "packed", "shipped"];
+const deleteMe = async (req, res) => {
+    try {
+        if (req.user.role === "admin") {
+            return res.status(400).json({ message: "Admin accounts cannot be deleted here. Please contact the developer." });
+        }
+        if (req.body?.confirm !== "DELETE") {
+            return res.status(400).json({ message: "Please type DELETE to confirm." });
+        }
+        if (await Order.exists({ user: req.user._id, status: { $in: ACTIVE_STATUSES } })) {
+            return res.status(409).json({
+                message: "You have an order in progress. Please wait until it is delivered, or cancel it first, then delete your account.",
+            });
+        }
+
+        const phone = req.user.phone;
+        await Order.updateMany(
+            { user: req.user._id },
+            { $set: { "address.fullName": "Deleted user", "address.street": "Removed", contactPhone: "", studentEmail: "" } }
+        );
+        await User.updateOne(
+            { _id: req.user._id },
+            {
+                $set: { username: "Deleted user", addresses: [], verified: false, deletedAt: new Date(), otp: null, otpExpires: null, otpAttempts: 0 },
+                $unset: { email: 1, phone: 1, password: 1 },
+            }
+        );
+        if (phone) await PhoneOtp.deleteMany({ phone });
+
+        res.json({ message: "Your account has been deleted." });
+    } catch (error) {
+        console.error("deleteMe failed:", error);
+        res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+};
+
+module.exports = {
+    deleteMe, getMe, updateMe, listAddresses, addAddress, updateAddress, deleteAddress, parseAddress, MAX_ADDRESSES };

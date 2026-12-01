@@ -81,3 +81,25 @@ test("login is rate limited per IP", async () => {
     for (let i = 0; i < 35; i++) last = await call("/api/auth/login", { method: "POST", body: { email: "x@y.co", password: "" }, ip: "10.99.99.99" });
     assert.equal(last.status, 429);
 });
+
+test("assetlinks.json is JSON (never the React page) and only exists once configured", async () => {
+  const a = require("../index");
+  const server = a.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    delete process.env.ANDROID_PACKAGE; delete process.env.ANDROID_SHA256;
+    assert.equal((await fetch(`${base}/.well-known/assetlinks.json`)).status, 404);
+
+    process.env.ANDROID_PACKAGE = "in.aksdaily.app";
+    process.env.ANDROID_SHA256 = "aa:bb:cc, dd:ee:ff";
+    const res = await fetch(`${base}/.well-known/assetlinks.json`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /application\/json/);
+    const [entry] = await res.json();
+    assert.equal(entry.target.package_name, "in.aksdaily.app");
+    assert.deepEqual(entry.target.sha256_cert_fingerprints, ["AA:BB:CC", "DD:EE:FF"]);
+  } finally {
+    delete process.env.ANDROID_PACKAGE; delete process.env.ANDROID_SHA256;
+    server.close();
+  }
+});

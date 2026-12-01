@@ -1,349 +1,376 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { clearToCart } from "../redux/cartSlice";
 import { STORE } from "../config/store";
+import { useStoreConfig } from "../hooks/useStoreConfig";
+import { payForOrder, PaymentCancelled } from "../utils/razorpay";
+import { useT } from "../i18n/LanguageContext";
+import PhoneLogin from "../components/PhoneLogin";
 import "../styles/product.css";
 
+const NEW_ADDRESS = "new";
+const emptyAddress = () => ({ fullName: "", street: "", city: STORE.defaultCity, state: STORE.defaultState, zipCode: "" });
+const money = (n) => `₹${Number(n || 0).toFixed(2)}`;
+
+// The page only says WHAT the customer wants, WHERE, WHEN and HOW they pay.
+// Every price on screen comes from the server quote, and the server re-prices the order itself.
 const Checkout = () => {
   const navigate = useNavigate();
   const dispatch = useDispatch();
+  const { t, tm } = useT();
   const cartItems = useSelector((state) => state.cart.cartItems);
-  const { user: authUser } = useContext(AuthContext);
+  const { user } = useContext(AuthContext);
+  const token = user?.token || "";
+  const config = useStoreConfig();
 
-  const [formData, setFormData] = useState({
-    fullName: "",
-    street: "",
-    city: STORE.defaultCity,
-    state: STORE.defaultState,
-    zipCode: "",
-    paymentMethod: "Cash on Delivery",
-  });
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [addressChoice, setAddressChoice] = useState(NEW_ADDRESS);
+  const [address, setAddress] = useState(emptyAddress);
+  const [phone, setPhone] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("Cash on Delivery");
   const [studentBypass, setStudentBypass] = useState(false);
   const [studentEmail, setStudentEmail] = useState("");
+
+  const [pinState, setPinState] = useState("idle"); // idle | ok | no
+  const [slotDays, setSlotDays] = useState(null);   // null = still loading
+  const [slotId, setSlotId] = useState("");
+
+  const [quote, setQuote] = useState(null);
+  const [quoteError, setQuoteError] = useState("");
+  const [quoting, setQuoting] = useState(false);
+
   const [loading, setLoading] = useState(false);
-  // "" = not checked yet, "checking", "ok" = we deliver there, "no" = outside delivery area, "error" = could not check
-  const [pinStatus, setPinStatus] = useState("");
   const [message, setMessage] = useState({ type: "", text: "" });
+  // An online order that was created but not yet paid. Retrying pays THIS order; it never creates a second one.
+  const [pendingOrder, setPendingOrder] = useState(null);
+  const submitting = useRef(false);
 
-  const subtotal = cartItems.reduce((total, item) => total + (item.price * (item.quantity || 1)), 0);
-  const deliveryFee = cartItems.length > 0 ? 40 : 0;
-  const studentDiscount = studentBypass ? subtotal * 0.1 : 0;
-  const total = subtotal + deliveryFee - studentDiscount;
+  const orderItems = useMemo(
+    () => cartItems.map((item) => ({ productId: item._id, quantity: item.quantity })),
+    [cartItems]
+  );
+  const studentValid = studentBypass && /^\S+@\S+\.\S+$/.test(studentEmail.trim());
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-  };
-
-  // Ask the server whether we deliver to this PIN code as soon as 6 digits are typed
+  // ---- saved addresses and phone (once the customer is signed in)
   useEffect(() => {
-    const pin = formData.zipCode.trim();
-    if (!/^\d{6}$/.test(pin)) {
-      setPinStatus("");
-      return undefined;
-    }
-    let cancelled = false;
-    setPinStatus("checking");
-    fetch(`/api/store/pincode/${pin}`)
-      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
-      .then(({ ok, data }) => {
-        if (cancelled) return;
-        setPinStatus(ok ? (data.serviceable ? "ok" : "no") : "error");
+    if (!token) return undefined;
+    let alive = true;
+    setPhone((p) => p || user?.phone || "");
+    fetch("/api/me/addresses", { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : { addresses: [] }))
+      .then((data) => {
+        if (!alive) return;
+        const list = data.addresses || [];
+        setSavedAddresses(list);
+        const first = list.find((a) => a.isDefault) || list[0];
+        if (first) {
+          setAddressChoice(first._id);
+          setAddress({ fullName: first.fullName, street: first.street, city: first.city, state: first.state, zipCode: first.zipCode });
+          setPhone((p) => first.phone || p);
+        }
       })
-      .catch(() => {
-        if (!cancelled) setPinStatus("error");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [formData.zipCode]);
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [token, user?.phone]);
 
-  const authHeaders = () => ({
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${authUser?.token || ""}`,
-  });
-
-  const postJson = async (url, body, method = "POST") => {
-    const res = await fetch(url, { method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || "Request failed");
-    return data;
+  const chooseAddress = (value) => {
+    setAddressChoice(value);
+    if (value === NEW_ADDRESS) return setAddress(emptyAddress());
+    const a = savedAddresses.find((x) => x._id === value);
+    if (a) {
+      setAddress({ fullName: a.fullName, street: a.street, city: a.city, state: a.state, zipCode: a.zipCode });
+      if (a.phone) setPhone(a.phone);
+    }
   };
 
-  const finishOrder = () => {
-    dispatch(clearToCart());
-    navigate("/order-success");
-  };
+  // ---- PIN code service area
+  useEffect(() => {
+    if (!config.serviceAreaEnabled || !/^\d{6}$/.test(address.zipCode)) { setPinState("idle"); return undefined; }
+    let alive = true;
+    fetch(`/api/store/pincode/${address.zipCode}`)
+      .then((r) => r.json())
+      .then((d) => alive && setPinState(d.serviceable ? "ok" : "no"))
+      .catch(() => alive && setPinState("idle"));
+    return () => { alive = false; };
+  }, [address.zipCode, config.serviceAreaEnabled]);
 
-  const loadRazorpay = () =>
-    new Promise((resolve, reject) => {
-      if (window.Razorpay) {
-        resolve(true);
-        return;
-      }
+  // ---- delivery slots
+  useEffect(() => {
+    if (!token || !config.slotsEnabled) { setSlotDays([]); return undefined; }
+    let alive = true;
+    fetch("/api/store/slots")
+      .then((r) => r.json())
+      .then((d) => {
+        if (!alive) return;
+        const days = d.days || [];
+        setSlotDays(days);
+        setSlotId((current) => (days.some((day) => day.slots.some((s) => s.id === current)) ? current : ""));
+      })
+      .catch(() => alive && setSlotDays([]));
+    return () => { alive = false; };
+  }, [token, config.slotsEnabled]);
 
-      const script = document.createElement("script");
-      script.src = "https://checkout.razorpay.com/v1/checkout.js";
-      script.onload = () => resolve(true);
-      script.onerror = () => reject(new Error("Razorpay SDK failed to load"));
-      document.body.appendChild(script);
-    });
-
-  // Pay for an order that already exists on the server. The amount is read from the saved
-  // order on the server - the browser never tells the server how much to charge.
-  const payOnline = async (order) => {
-    // Give the stock back if the customer walks away from the payment window
-    const releaseOrder = async () => {
+  // ---- server quote (debounced)
+  useEffect(() => {
+    if (!orderItems.length) return undefined;
+    let alive = true;
+    setQuoting(true);
+    const timer = setTimeout(async () => {
       try {
-        await postJson(`/api/orders/${order._id}/cancel`, null, "PUT");
-      } catch (err) {
-        console.error("Could not release order:", err);
-      }
-    };
-
-    try {
-      await loadRazorpay();
-      const paymentData = await postJson("/api/payments/order", { orderId: order._id });
-
-      const key = paymentData.key || process.env.REACT_APP_RAZORPAY_KEY_ID;
-      if (!key) throw new Error("Razorpay key is not configured.");
-
-      let paymentDone = false;
-
-      const rzp = new window.Razorpay({
-        key,
-        amount: paymentData.amount,
-        currency: paymentData.currency || "INR",
-        name: "Abhishek Kirana Store",
-        description: "Order payment",
-        order_id: paymentData.id,
-        handler: async (response) => {
-          paymentDone = true;
-          try {
-            await postJson("/api/payments/verify", {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            });
-            finishOrder();
-          } catch (err) {
-            setMessage({
-              type: "error",
-              text: `${err.message} If money was deducted, do not pay again - check My Orders (order #${String(order._id).slice(-6).toUpperCase()}) or contact us.`,
-            });
-            setLoading(false);
-          }
-        },
-        modal: {
-          ondismiss: async () => {
-            if (paymentDone) return;
-            await releaseOrder();
-            setMessage({ type: "error", text: "Payment was cancelled. Your cart is still saved - you can try again." });
-            setLoading(false);
-          },
-        },
-        prefill: {
-          name: formData.fullName,
-          email: authUser?.email || "",
-        },
-        theme: {
-          color: "#f97316",
-        },
-      });
-
-      rzp.on("payment.failed", (resp) => {
-        setMessage({
-          type: "error",
-          text: resp?.error?.description || "Payment failed. You can retry in the payment window.",
+        const res = await fetch("/api/orders/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderItems, studentEmail: studentValid ? studentEmail.trim() : "" }),
         });
-      });
+        const data = await res.json().catch(() => ({}));
+        if (!alive) return;
+        if (!res.ok) throw new Error(data.message || t("checkout.err.quote"));
+        setQuote(data);
+        setQuoteError("");
+      } catch (err) {
+        if (alive) { setQuote(null); setQuoteError(tm(err.message)); }
+      } finally {
+        if (alive) setQuoting(false);
+      }
+    }, 300);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [orderItems, studentValid, studentEmail]); // eslint-disable-line react-hooks/exhaustive-deps
 
-      rzp.open();
+  const unavailable = quote?.unavailable || [];
+  const blocked = unavailable.length > 0 || pinState === "no";
+
+  const setField = (field) => (e) => setAddress((a) => ({ ...a, [field]: e.target.value }));
+
+  const finish = (order, online) => {
+    dispatch(clearToCart());
+    navigate("/order-success", { state: { orderId: order._id, orderNumber: order.orderNumber, online } });
+  };
+
+  const pay = async (order) => {
+    try {
+      await payForOrder({ orderId: order._id, token, prefill: { name: address.fullName, contact: phone, email: user?.email } });
+      finish(order, true);
     } catch (err) {
-      // Never got as far as opening the payment window, so the order would sit unpaid
-      await releaseOrder();
-      throw err;
+      if (err instanceof PaymentCancelled) {
+        setPendingOrder(order);
+        setMessage({ type: "error", text: t("checkout.payInterrupted") });
+      } else {
+        setPendingOrder(order);
+        setMessage({ type: "error", text: tm(err.message) });
+      }
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting.current) return;
     setMessage({ type: "", text: "" });
 
-    if (!cartItems.length) {
-      setMessage({ type: "error", text: "Your cart is empty." });
-      return;
-    }
+    if (!token) return setMessage({ type: "error", text: t("checkout.err.login") });
+    if (!orderItems.length) return setMessage({ type: "error", text: t("checkout.err.empty") });
+    if (pinState === "no") return setMessage({ type: "error", text: t("checkout.err.pin") });
+    if (config.slotsEnabled && !slotId) return setMessage({ type: "error", text: t("checkout.err.slot") });
+    if (studentBypass && !studentValid) return setMessage({ type: "error", text: t("checkout.err.student") });
 
-    if (!authUser?.token) {
-      setMessage({ type: "error", text: "Please log in to place an order." });
-      return;
-    }
-
-    if (!/^\d{6}$/.test(formData.zipCode.trim())) {
-      setMessage({ type: "error", text: "Please enter a valid 6-digit PIN code." });
-      return;
-    }
-
-    if (pinStatus === "no") {
-      setMessage({
-        type: "error",
-        text: `Sorry, we do not deliver to PIN code ${formData.zipCode.trim()} yet. We currently deliver only to ${STORE.servicePincodes.join(", ")} (Indore).`,
-      });
-      return;
-    }
-
-    if (studentBypass && !studentEmail.trim()) {
-      setMessage({ type: "error", text: "Please enter your student email to use the student bypass." });
-      return;
-    }
-
-    // Only say WHAT is wanted. Prices, delivery fee, discount and the total are decided by the server.
-    const { paymentMethod, ...address } = formData;
-    const orderPayload = {
-      orderItems: cartItems.map((item) => ({
-        productId: item._id,
-        quantity: item.quantity || 1,
-      })),
-      address,
-      paymentMethod,
-      studentBypass,
-      studentEmail: studentBypass ? studentEmail.trim() : "",
-    };
-
-    let waitingForPaymentWindow = false;
+    submitting.current = true;
+    setLoading(true);
     try {
-      setLoading(true);
-
-      const { order } = await postJson("/api/orders", orderPayload);
-
-      if (paymentMethod === "Razorpay") {
-        await payOnline(order);
-        waitingForPaymentWindow = true; // loading is switched off by the payment window callbacks
+      // A payment that was started earlier is finished first, instead of placing a duplicate order
+      if (pendingOrder) {
+        await pay(pendingOrder);
         return;
       }
 
-      finishOrder();
-    } catch (error) {
-      setMessage({ type: "error", text: error.message });
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          orderItems,
+          address,
+          contactPhone: phone.trim(),
+          ...(config.slotsEnabled ? { deliverySlot: slotId } : {}),
+          paymentMethod,
+          studentBypass: studentValid,
+          studentEmail: studentValid ? studentEmail.trim() : "",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || t("checkout.err.place"));
+
+      if (paymentMethod === "Razorpay") await pay(data.order);
+      else finish(data.order, false);
+    } catch (err) {
+      setMessage({ type: "error", text: tm(err.message || t("checkout.err.place")) });
     } finally {
-      if (!waitingForPaymentWindow) setLoading(false);
+      submitting.current = false;
+      setLoading(false);
     }
   };
 
+  // ---------------------------------------------------------------- screens
+  if (!cartItems.length) {
+    return (
+      <div className="product-detail-page">
+        <div className="product-detail-card">
+          <h1>{t("checkout.emptyTitle")}</h1>
+          <p>{t("checkout.emptyText")}</p>
+          <Link to="/shop" className="view-details-button">{t("success.continue")}</Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="product-detail-page">
+        <div className="product-detail-card">
+          <h1>{t("checkout.title")}</h1>
+          <PhoneLogin heading={t("checkout.verifyHeading")} hint={t("checkout.verifyHint")} />
+          <p style={{ marginTop: 16 }}>
+            {t("checkout.preferEmail")} <Link to="/login" state={{ from: "/checkout" }}>{t("checkout.loginEmail")}</Link>
+          </p>
+          <Link to="/cart" className="back-link">{t("checkout.backToCart")}</Link>
+        </div>
+      </div>
+    );
+  }
+
+  const total = quote ? money(quote.totalPrice) : "";
+  const submitLabel = loading
+    ? t("checkout.processing")
+    : pendingOrder
+      ? t("checkout.payNow", { total: money(pendingOrder.totalPrice) })
+      : paymentMethod === "Razorpay" ? t("checkout.placePay") : t("checkout.place");
+  const slotsMissing = config.slotsEnabled && slotDays !== null && slotDays.length === 0;
+
   return (
     <div className="product-detail-page">
-      <h1>Checkout</h1>
-
       <div className="cart-layout">
         <form className="product-detail-card" onSubmit={handleSubmit}>
-          <h2>Shipping Details</h2>
+          <h1>{t("checkout.title")}</h1>
+          <h3>{t("checkout.details")}</h3>
+
+          {savedAddresses.length > 0 && (
+            <div className="form-group">
+              <label htmlFor="saved-address">{t("checkout.deliverTo")}</label>
+              <select id="saved-address" value={addressChoice} onChange={(e) => chooseAddress(e.target.value)} disabled={Boolean(pendingOrder)}>
+                {savedAddresses.map((a) => (
+                  <option key={a._id} value={a._id}>
+                    {a.fullName}, {a.street}, {a.zipCode}{a.isDefault ? t("checkout.default") : ""}
+                  </option>
+                ))}
+                <option value={NEW_ADDRESS}>{t("checkout.newAddress")}</option>
+              </select>
+            </div>
+          )}
 
           <div className="form-group">
-            <label htmlFor="fullName">Full name</label>
-            <input id="fullName" name="fullName" value={formData.fullName} onChange={handleChange} required />
+            <label htmlFor="co-name">{t("checkout.fullName")}</label>
+            <input id="co-name" required minLength={2} maxLength={80} value={address.fullName} onChange={setField("fullName")} disabled={Boolean(pendingOrder)} />
+          </div>
+          <div className="form-group">
+            <label htmlFor="co-phone">{t("checkout.phone")}</label>
+            <input id="co-phone" type="tel" inputMode="numeric" required pattern="[6-9][0-9]{9}" maxLength={10}
+              value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))} disabled={Boolean(pendingOrder)} />
+          </div>
+          <div className="form-group">
+            <label htmlFor="co-street">{t("checkout.street")}</label>
+            <input id="co-street" required minLength={3} maxLength={200} value={address.street} onChange={setField("street")} disabled={Boolean(pendingOrder)} />
+          </div>
+          <div className="form-group">
+            <label htmlFor="co-city">{t("checkout.city")}</label>
+            <input id="co-city" required maxLength={80} value={address.city} onChange={setField("city")} disabled={Boolean(pendingOrder)} />
+          </div>
+          <div className="form-group">
+            <label htmlFor="co-state">{t("checkout.state")}</label>
+            <input id="co-state" required maxLength={80} value={address.state} onChange={setField("state")} disabled={Boolean(pendingOrder)} />
+          </div>
+          <div className="form-group">
+            <label htmlFor="co-pin">{t("checkout.pin")}</label>
+            <input id="co-pin" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} title={t("checkout.pinTitle")}
+              value={address.zipCode} onChange={(e) => setAddress((a) => ({ ...a, zipCode: e.target.value.replace(/\D/g, "") }))} disabled={Boolean(pendingOrder)} />
+            {pinState === "ok" && <small style={{ color: "#1f8a43" }}>{t("checkout.pinOk")}</small>}
+            {pinState === "no" && <small style={{ color: "#c0392b" }}>{t("checkout.pinNo")}</small>}
           </div>
 
-          <div className="form-group">
-            <label htmlFor="street">Street address</label>
-            <input id="street" name="street" value={formData.street} onChange={handleChange} required />
-          </div>
+          {config.slotsEnabled && (
+            <div className="form-group">
+              <label htmlFor="co-slot">{t("checkout.slot")}</label>
+              {slotDays === null ? (
+                <p>{t("checkout.slotLoading")}</p>
+              ) : slotsMissing ? (
+                <p style={{ color: "#c0392b" }}>{t("checkout.slotNone")}</p>
+              ) : (
+                <select id="co-slot" required value={slotId} onChange={(e) => setSlotId(e.target.value)} disabled={Boolean(pendingOrder)}>
+                  <option value="" disabled>—</option>
+                  {slotDays.map((day) => (
+                    <optgroup key={day.date} label={day.label}>
+                      {day.slots.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </optgroup>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
 
+          <h3>{t("checkout.payMethod")}</h3>
           <div className="form-group">
-            <label htmlFor="city">City</label>
-            <input id="city" name="city" value={formData.city} onChange={handleChange} required />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="state">State</label>
-            <input id="state" name="state" value={formData.state} onChange={handleChange} required />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="zipCode">PIN code</label>
-            <input
-              id="zipCode"
-              name="zipCode"
-              value={formData.zipCode}
-              onChange={handleChange}
-              inputMode="numeric"
-              maxLength={6}
-              pattern="\d{6}"
-              placeholder="e.g. 452001"
-              required
-            />
-            {pinStatus === "checking" && <small>Checking delivery availability...</small>}
-            {pinStatus === "ok" && <small style={{ color: "#15803d" }}>✓ Delivery available at this PIN code</small>}
-            {pinStatus === "no" && (
-              <small style={{ color: "#b91c1c" }}>
-                ✗ Sorry, we don't deliver to this PIN code yet. We deliver to {STORE.servicePincodes.join(", ")} (Indore).
-              </small>
-            )}
-            {pinStatus === "error" && <small>Could not check the PIN code right now. We'll verify it when you place the order.</small>}
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="paymentMethod">Payment method</label>
-            <select id="paymentMethod" name="paymentMethod" value={formData.paymentMethod} onChange={handleChange}>
-              <option value="Cash on Delivery">Cash on Delivery</option>
-              <option value="Razorpay">Razorpay</option>
-            </select>
+            <label>
+              <input type="radio" name="pay" checked={paymentMethod === "Cash on Delivery"} onChange={() => setPaymentMethod("Cash on Delivery")} disabled={Boolean(pendingOrder)} /> {t("checkout.cod")}
+            </label>
+            <br />
+            <label>
+              <input type="radio" name="pay" checked={paymentMethod === "Razorpay"} onChange={() => setPaymentMethod("Razorpay")} disabled={Boolean(pendingOrder)} /> {t("checkout.online")}
+            </label>
           </div>
 
           <div className="student-bypass-card">
             <label className="student-toggle">
-              <input type="checkbox" checked={studentBypass} onChange={() => setStudentBypass((prev) => !prev)} />
-              <span>Student bypass</span>
+              <input type="checkbox" checked={studentBypass} onChange={(e) => setStudentBypass(e.target.checked)} /> {t("checkout.student")}
             </label>
-            <p>Students get a 10% discount on the items total.</p>
+            <p>{t("checkout.studentText")}</p>
             {studentBypass && (
-              <input
-                className="student-input"
-                type="email"
-                placeholder="Enter student email"
-                value={studentEmail}
-                onChange={(e) => setStudentEmail(e.target.value)}
-              />
+              <>
+                <input className="student-input" type="email" placeholder={t("checkout.studentPlaceholder")} value={studentEmail} onChange={(e) => setStudentEmail(e.target.value)} />
+                {studentEmail && quote && !quote.studentDiscountApplied && <small style={{ color: "#c0392b" }}>{t("checkout.studentInvalid")}</small>}
+              </>
             )}
           </div>
 
           {message.text && <div className={`auth-message ${message.type}`}>{message.text}</div>}
+          {pendingOrder && (
+            <p>{t("checkout.savedPre")} <Link to="/myorders">{t("success.viewAll")}</Link>{t("checkout.savedPost")}</p>
+          )}
 
-          <button className="view-details-button" type="submit" disabled={loading || pinStatus === "no"}>
-            {loading ? "Processing..." : "Place order"}
+          <button type="submit" className="view-details-button" disabled={loading || (!pendingOrder && (blocked || quoting || !quote || slotsMissing))}>
+            {submitLabel}
           </button>
+          <Link to="/cart" className="back-link">{t("checkout.backToCart")}</Link>
         </form>
 
-        <div className="cart-summary-card">
-          <h2>Order Summary</h2>
-          {cartItems.map((item) => (
-            <div className="summary-row" key={item._id}>
-              <span>{item.name} × {item.quantity || 1}</span>
-              <strong>₹{(item.price * (item.quantity || 1)).toFixed(2)}</strong>
-            </div>
-          ))}
-          <div className="summary-row">
-            <span>Subtotal</span>
-            <strong>₹{subtotal.toFixed(2)}</strong>
-          </div>
-          <div className="summary-row">
-            <span>Delivery</span>
-            <strong>₹{deliveryFee.toFixed(2)}</strong>
-          </div>
-          {studentBypass && (
-            <div className="summary-row">
-              <span>Student bypass</span>
-              <strong>-₹{studentDiscount.toFixed(2)}</strong>
+        <aside className="cart-summary-card">
+          <h3>{t("checkout.summary")}</h3>
+          {quote ? (
+            <>
+              <div className="summary-row"><span>{t("checkout.itemsLine")}</span><span>{money(quote.itemsTotal)}</span></div>
+              <div className="summary-row"><span>{t("checkout.delivery")}</span><span>{quote.deliveryFee > 0 ? money(quote.deliveryFee) : t("common.free")}</span></div>
+              {quote.discount > 0 && <div className="summary-row"><span>{t("checkout.discount")}</span><span>−{money(quote.discount)}</span></div>}
+              <div className="summary-row total-row"><strong>{t("checkout.total")}</strong><strong>{total}</strong></div>
+            </>
+          ) : (
+            <p>{quoteError || (quoting ? t("checkout.calculating") : t("checkout.totalHere"))}</p>
+          )}
+          {unavailable.length > 0 && (
+            <div className="auth-message error">
+              {unavailable.map((u) => (
+                <div key={u.productId}>{u.name}: {u.available > 0 ? t("checkout.onlyLeft", { count: u.available }) : t("checkout.gone")}</div>
+              ))}
+              <Link to="/cart">{t("checkout.updateCart")}</Link>
             </div>
           )}
-          <div className="summary-row total-row">
-            <span>Total</span>
-            <strong>₹{Math.max(0, total).toFixed(2)}</strong>
-          </div>
-          <Link to="/cart" className="back-link">← Back to cart</Link>
-        </div>
+        </aside>
       </div>
     </div>
   );

@@ -115,6 +115,26 @@ const order = (req, res, next) => {
   next();
 };
 
+// Price quote: items + optional student email. No address, phone or login needed.
+const quote = (req, res, next) => {
+  const b = req.body || {};
+  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
+    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
+  }
+  const orderItems = [];
+  for (const item of b.orderItems) {
+    const id = String(item?.productId?._id || item?.productId || "");
+    const quantity = Number(item?.quantity);
+    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return fail(res, "Invalid order item");
+    }
+    orderItems.push({ productId: id, quantity });
+  }
+  const studentEmail = isStr(b.studentEmail) ? clean(b.studentEmail).toLowerCase() : "";
+  req.body = { orderItems, studentEmail };
+  next();
+};
+
 const ORDER_STATUSES = ["pending", "confirmed", "packed", "shipped", "delivered", "cancelled"];
 const orderStatus = (req, res, next) => {
   const status = req.body?.status;
@@ -128,4 +148,4 @@ const objectIdParam = (name = "id") => (req, res, next) => {
   next();
 };
 
-module.exports = { register, login, emailOnly, verifyEmailOtp, phoneBody, order, orderStatus, objectIdParam };
+module.exports = { register, login, emailOnly, verifyEmailOtp, phoneBody, order, quote, orderStatus, objectIdParam };

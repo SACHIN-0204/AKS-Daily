@@ -2,83 +2,40 @@ const Order = require("../models/Order");
 const Product = require("../models/Product");
 const { getRazorpay } = require("./razorpay");
 
-// ---------------------------------------------------------------- config
-// Keep DELIVERY_FEE in sync with the delivery fee shown in frontend/src/pages/Checkout.jsx.
-const DELIVERY_FEE_PAISE = Math.round((Number(process.env.DELIVERY_FEE ?? 40) || 0) * 100);
-const STUDENT_DISCOUNT_RATE = 0.1;
-// Optional comma-separated allow-list, e.g. "ac.in,edu.in". When empty, any valid email is accepted.
-const studentDomains = () =>
-    (process.env.STUDENT_EMAIL_DOMAINS || "")
-        .split(",")
-        .map((d) => d.trim().toLowerCase().replace(/^@/, ""))
-        .filter(Boolean);
+// ---------------------------------------------------------------- status rules
+// The normal journey of an order. An admin may only move an order FORWARD along this list.
+const FLOW = ["pending", "confirmed", "packed", "shipped", "delivered"];
+// A customer can cancel until the store starts packing.
+const CUSTOMER_CANCELLABLE = ["pending", "confirmed"];
+// An admin can cancel until the order is delivered. Cancelled and delivered are final.
+const ADMIN_CANCELLABLE = ["pending", "confirmed", "packed", "shipped"];
 
-const toRupees = (paise) => paise / 100;
+const historyEntry = (status, by, note = "") => ({ status, at: new Date(), by, note });
 
 // ---------------------------------------------------------------- stock
 const restoreStock = async (items) => {
     await Promise.all(
-        items.map((item) =>
-            Product.updateOne({ _id: item.productId }, { $inc: { stock: item.quantity } })
-        )
+        items.map((item) => Product.updateOne({ _id: item.productId }, { $inc: { stock: item.quantity } }))
     );
 };
 
-// ---------------------------------------------------------------- pricing
-// Works in integer paise so there is no floating point drift. Prices come from the
-// database rows that were passed in, never from the browser.
-const priceOrder = (items, { studentBypass = false, studentEmail = "" } = {}) => {
-    const itemsPaise = items.reduce((sum, i) => sum + Math.round(i.price * 100) * i.quantity, 0);
-    const deliveryPaise = items.length ? DELIVERY_FEE_PAISE : 0;
-
-    let discountPaise = 0;
-    let validStudentEmail = "";
-    if (studentBypass) {
-        const email = String(studentEmail || "").trim().toLowerCase();
-        const domain = email.split("@")[1] || "";
-        const looksValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-        const domains = studentDomains();
-        const allowed = !domains.length || domains.some((d) => domain === d || domain.endsWith("." + d));
-        if (!looksValid || !allowed) {
-            const err = new Error("Please enter a valid student email to use the student discount.");
-            err.status = 400;
-            throw err;
-        }
-        validStudentEmail = email;
-        discountPaise = Math.round(itemsPaise * STUDENT_DISCOUNT_RATE);
-    }
-
-    const totalPaise = Math.max(0, itemsPaise + deliveryPaise - discountPaise);
-    return {
-        itemsTotal: toRupees(itemsPaise),
-        deliveryFee: toRupees(deliveryPaise),
-        discount: toRupees(discountPaise),
-        totalPrice: toRupees(totalPaise),
-        totalPaise,
-        studentEmail: validStudentEmail,
-    };
-};
-
 // ---------------------------------------------------------------- refunds
-// Marks the order refund_pending BEFORE calling Razorpay, so a crash mid-way never
-// leaves a cancelled-but-paid order looking settled.
+// Marks the order refund_pending BEFORE calling Razorpay, so a crash half-way never leaves a
+// cancelled-but-paid order looking settled. If the refund cannot be sent automatically it stays
+// refund_pending: visible to the admin, who can refund it from the Razorpay dashboard.
 const refundOrder = async (order) => {
-    if (!order.razorpayPaymentId) return order.paymentStatus;
-
     await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: "refund_pending" } });
+    if (!order.razorpayPaymentId) return "refund_pending";
+
     try {
         const refund = await getRazorpay().payments.refund(order.razorpayPaymentId, {
             amount: Math.round(order.totalPrice * 100),
             speed: "normal",
             notes: { orderId: String(order._id), reason: order.cancelReason || "Order cancelled" },
         });
-        await Order.updateOne(
-            { _id: order._id },
-            { $set: { paymentStatus: "refunded", razorpayRefundId: refund.id } }
-        );
+        await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: "refunded", razorpayRefundId: refund.id } });
         return "refunded";
     } catch (error) {
-        // Stays refund_pending so it is visible and can be refunded from the Razorpay dashboard.
         console.error(`Refund failed for order ${order._id}:`, error?.error?.description || error.message);
         return "refund_pending";
     }
@@ -87,12 +44,15 @@ const refundOrder = async (order) => {
 // ---------------------------------------------------------------- cancellation
 // The status change is ONE atomic update that only matches an order in an allowed state.
 // That guarantees stock is returned exactly once, even if two cancels (or a cancel and a
-// payment confirmation) arrive at the same time.
+// payment confirmation) arrive at the same moment.
 // Returns the cancelled order, or null if it could not be cancelled from its current state.
-const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "" } = {}) => {
+const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by = "system" } = {}) => {
     const order = await Order.findOneAndUpdate(
         { ...filter, status: { $in: allowedFrom } },
-        { $set: { status: "cancelled", cancelledAt: new Date(), cancelReason: reason } },
+        {
+            $set: { status: "cancelled", cancelledAt: new Date(), cancelReason: reason },
+            $push: { statusHistory: historyEntry("cancelled", by, reason) },
+        },
         { new: true }
     );
     if (!order) return null;
@@ -102,7 +62,7 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "" } = 
     if (order.paymentMethod === "Razorpay") {
         if (order.paymentStatus === "paid") {
             order.paymentStatus = await refundOrder(order);
-        } else if (order.paymentStatus === "pending") {
+        } else if (order.paymentStatus === "payment_pending") {
             await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: "failed" } });
             order.paymentStatus = "failed";
         }
@@ -110,47 +70,92 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "" } = 
     return order;
 };
 
+// ---------------------------------------------------------------- confirming an online payment
+// Used by BOTH the browser verification and the Razorpay webhook so they behave identically.
+// Outcomes: "paid" (newly marked paid), "duplicate" (same payment seen again), "refunded" (the order
+// was cancelled while the customer was paying, so the money is being returned), "conflict".
+const confirmOnlinePayment = async (order, paymentId) => {
+    const paid = await Order.findOneAndUpdate(
+        { _id: order._id, paymentStatus: "payment_pending", status: { $ne: "cancelled" } },
+        { $set: { paymentStatus: "paid", razorpayPaymentId: paymentId, paidAt: new Date() } },
+        { new: true }
+    );
+    if (paid) return { outcome: "paid", order: paid };
+
+    const current = await Order.findById(order._id);
+    if (!current) return { outcome: "conflict", order: null };
+
+    if (current.paymentStatus === "paid" && current.razorpayPaymentId === paymentId) {
+        return { outcome: "duplicate", order: current };
+    }
+
+    // Cancelled (by the customer, an admin or the expiry job) while the customer was paying.
+    // The money is real, so claim it and give it back.
+    if (current.status === "cancelled" && ["payment_pending", "failed"].includes(current.paymentStatus)) {
+        const claimed = await Order.findOneAndUpdate(
+            { _id: current._id, paymentStatus: { $in: ["payment_pending", "failed"] } },
+            { $set: { paymentStatus: "paid", razorpayPaymentId: paymentId, paidAt: new Date() } },
+            { new: true }
+        );
+        if (claimed) {
+            await refundOrder(claimed);
+            return { outcome: "refunded", order: claimed };
+        }
+    }
+
+    if (current.paymentStatus === "paid" && current.razorpayPaymentId && current.razorpayPaymentId !== paymentId) {
+        console.error(`Order ${current._id} received a second payment (${paymentId}); refund it from the Razorpay dashboard.`);
+    }
+    return { outcome: "conflict", order: current };
+};
+
 // ---------------------------------------------------------------- abandoned payments
 // An online order reserves stock the moment it is created. If the customer closes the tab
-// without paying, release it. Before cancelling, ask Razorpay whether a payment actually
-// landed (e.g. the customer paid but lost connection before we heard back).
-const PAYMENT_WINDOW_MS = (Number(process.env.PAYMENT_WINDOW_MINUTES) || 30) * 60 * 1000;
-
+// without paying, release it once expiresAt passes. Before cancelling, ask Razorpay whether a
+// payment actually landed (the customer may have paid and then lost connection).
+// Returns how many orders were cancelled.
 const expireUnpaidOrders = async () => {
-    const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS);
     const stale = await Order.find({
         paymentMethod: "Razorpay",
-        paymentStatus: "pending",
+        paymentStatus: "payment_pending",
         status: "pending",
-        timestamp: { $lt: cutoff },
+        expiresAt: { $lt: new Date() },
     }).limit(50);
 
+    let cancelled = 0;
     for (const order of stale) {
         try {
             if (order.razorpayOrderId) {
                 const { items = [] } = await getRazorpay().orders.fetchPayments(order.razorpayOrderId);
                 const captured = items.find((p) => p.status === "captured");
                 if (captured) {
-                    await Order.updateOne(
-                        { _id: order._id, paymentStatus: "pending", status: "pending" },
-                        { $set: { paymentStatus: "paid", razorpayPaymentId: captured.id, paidAt: new Date() } }
-                    );
+                    await confirmOnlinePayment(order, captured.id);
                     continue;
                 }
-                // A payment that is authorized but not yet captured is still in flight - leave it.
+                // Authorized but not yet captured: still in flight, leave it for the next sweep
                 if (items.some((p) => p.status === "authorized")) continue;
             }
-            await cancelOrder({ _id: order._id, paymentStatus: "pending" }, { reason: "Payment not completed" });
+            const done = await cancelOrder(
+                { _id: order._id, paymentStatus: "payment_pending" },
+                { reason: "Payment not completed in time", by: "system" }
+            );
+            if (done) cancelled++;
         } catch (error) {
+            // Could not ask Razorpay (network, keys): leave the order alone and try again next time
             console.error(`Could not reconcile order ${order._id}:`, error?.error?.description || error.message);
         }
     }
+    return cancelled;
 };
 
 module.exports = {
+    FLOW,
+    CUSTOMER_CANCELLABLE,
+    ADMIN_CANCELLABLE,
+    historyEntry,
     restoreStock,
-    priceOrder,
     refundOrder,
     cancelOrder,
+    confirmOnlinePayment,
     expireUnpaidOrders,
 };

@@ -22,7 +22,7 @@ const InstallPrompt = () => {
   if (!canInstall || dismissedRecently || !engaged || HIDDEN_ON.test(pathname)) return null;
 
   return (
-    <section style={boxStyle} role="region" aria-label={t('install.region')}>
+    <section style={boxStyle} aria-label={t('install.region')}>
       <img src="/logo192.png" alt="" width="44" height="44" style={{ borderRadius: 10, flex: '0 0 auto' }} />
 
       <div style={{ flex: '1 1 200px', minWidth: 0 }}>

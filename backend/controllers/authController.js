@@ -142,6 +142,7 @@ const registerUser = async (req, res) => {
     res.status(201).json({
       _id: user._id,
       username: user.username,
+      name: user.username,
       email: user.email,
       role: user.role,
       pendingVerification: true,
@@ -159,7 +160,7 @@ const verifyOtp = async (req, res) => {
   const { email, otp } = req.body;
 
   try {
-    const user = email ? await User.findOne({ email }) : null;
+    const user = email ? await User.findOne({ email }).select('+otp +otpExpires +otpAttempts') : null;
 
     // Same answer for "no such user" and "already verified": never hand out a token
     // here without a correct OTP, and don't reveal which emails have accounts.
@@ -189,6 +190,7 @@ const verifyOtp = async (req, res) => {
     res.status(200).json({
       _id: user._id,
       username: user.username,
+      name: user.username,
       email: user.email,
       role: user.role,
       token: generateToken(user._id),
@@ -237,7 +239,7 @@ const resendOtp = async (req, res) => {
 const loginUser = async (req, res) => {
   const { email, password } = req.body;
   try {
-    const user = await User.findOne({ email });
+    const user = email ? await User.findOne({ email }).select('+password') : null;
     if (user && user.password && password && (await bcrypt.compare(password, user.password))) {
       if (!user.verified) {
         return res.status(403).json({ message: 'Please verify your email before logging in.' });
@@ -249,6 +251,7 @@ const loginUser = async (req, res) => {
       res.status(200).json({
         _id: user._id,
         username: user.username,
+        name: user.username,
         email: user.email,
         phone: user.phone,
         token: generateToken(user._id),
@@ -403,6 +406,7 @@ const verifyPhoneOtp = async (req, res) => {
     res.status(200).json({
       _id: user._id,
       username: user.username,
+      name: user.username,
       email: user.email,
       phone: user.phone,
       role: user.role,
@@ -417,7 +421,7 @@ const verifyPhoneOtp = async (req, res) => {
 
 const getUser = async (req, res) => {
   try {
-    const users = await User.find({}).select('-password');
+    const users = await User.find({}).select('-addresses').sort({ createdAt: -1 });
     res.status(200).json(users);
   } catch (error) {
     res.status(400).json({

@@ -1,5 +1,6 @@
 const rateLimit = require("express-rate-limit");
 
+// DISABLE_RATE_LIMIT=true exists for automated tests only; the environment check refuses it in production.
 const make = (windowMs, limit, message) =>
     rateLimit({
         windowMs,
@@ -7,9 +8,13 @@ const make = (windowMs, limit, message) =>
         standardHeaders: "draft-7",
         legacyHeaders: false,
         message: { message },
+        skip: () => process.env.DISABLE_RATE_LIMIT === "true",
     });
 
-// Login, register and OTP verification: stops password / OTP guessing from one IP
+// Whole API, per IP: a generous ceiling that only stops scripts
+const apiLimiter = make(15 * 60 * 1000, 600, "Too many requests. Please slow down and try again shortly.");
+
+// Login and OTP verification: stops password / OTP guessing from one IP
 const authLimiter = make(15 * 60 * 1000, 30, "Too many attempts. Please try again in 15 minutes.");
 
 // Anything that sends an email: stops inbox flooding and SMTP quota burn
@@ -21,4 +26,12 @@ const phoneOtpLimiter = make(15 * 60 * 1000, 10, "Too many code requests. Please
 // Price quotes are public, so keep them from being used to hammer the database
 const quoteLimiter = make(60 * 1000, 60, "Too many requests. Please slow down.");
 
-module.exports = { authLimiter, otpEmailLimiter, phoneOtpLimiter, quoteLimiter };
+// Placing orders reserves stock, so a script must not be able to empty the shelves
+const orderLimiter = make(15 * 60 * 1000, 40, "Too many orders in a short time. Please try again later.");
+
+const paymentLimiter = make(15 * 60 * 1000, 60, "Too many payment attempts. Please try again later.");
+
+// Public contact form
+const contactLimiter = make(15 * 60 * 1000, 10, "Too many messages. Please try again later.");
+
+module.exports = { apiLimiter, authLimiter, otpEmailLimiter, phoneOtpLimiter, quoteLimiter, orderLimiter, paymentLimiter, contactLimiter };

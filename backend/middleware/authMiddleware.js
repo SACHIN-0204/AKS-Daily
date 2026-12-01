@@ -9,8 +9,8 @@ const protect = async (req, res, next) => {
 
     try {
         const decoded = jwt.verify(header.split(' ')[1], process.env.JWT_SECRET);
-        const user = await User.findById(decoded.id).select('-password');
-        if (!user) {
+        const user = await User.findById(decoded.id);
+        if (!user || user.deletedAt) {
             return res.status(401).json({ message: 'Not authorized, user no longer exists' });
         }
         req.user = user;

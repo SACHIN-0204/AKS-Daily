@@ -18,9 +18,11 @@ const Privacy = () => {
             <h2>Information we collect</h2>
             <ul>
                 <li><strong>Account details:</strong> your name, email address and password. Your password is stored in hashed (scrambled) form, never as plain text.</li>
-                <li><strong>Verification data:</strong> a one-time password (OTP) sent to your email to confirm it's yours, which expires after a short time.</li>
+                <li><strong>Mobile number:</strong> if you sign in with your phone, we keep your number so we can recognise you and reach you about a delivery. You can sign in without a password.</li>
+                <li><strong>Verification data:</strong> a one-time code sent to your email or mobile number (by SMS) to confirm it's yours. Codes expire after a few minutes and are stored only in scrambled form.</li>
                 <li><strong>Order details:</strong> items ordered, order total, payment method chosen and order status.</li>
-                <li><strong>Delivery address:</strong> your name, street, city, state and PIN code for each order.</li>
+                <li><strong>Delivery address:</strong> your name, street, city, state and PIN code for each order, and the addresses you choose to save for next time (up to five).</li>
+                <li><strong>Delivery time:</strong> the delivery slot you choose.</li>
                 <li><strong>Messages you send us:</strong> your name, email, phone (if given) and message through the contact form.</li>
             </ul>
 
@@ -28,7 +30,7 @@ const Privacy = () => {
             <ul>
                 <li>To create and secure your account and verify your email</li>
                 <li>To process, deliver and track your orders</li>
-                <li>To email you order confirmations, payment receipts and status updates</li>
+                <li>To email or text (SMS) you order confirmations, payment receipts and delivery updates</li>
                 <li>To respond to your questions and resolve problems</li>
                 <li>To prevent fraud and misuse of offers such as the student discount</li>
             </ul>
@@ -60,7 +62,7 @@ const Privacy = () => {
             <h2>How long we keep it</h2>
             <p>
                 We keep account and order information for as long as your account is active and as needed for accounts,
-                tax and legal purposes. You can ask us to delete your account at any time.
+                tax and legal purposes. You can delete your account yourself at any time (see <Link to="/delete-account">how to delete your account</Link>). Order records are kept for accounting and tax purposes, but your name, phone, email and address are removed from them.
             </p>
 
             <h2>Your choices</h2>

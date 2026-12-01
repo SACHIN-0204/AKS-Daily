@@ -25,10 +25,12 @@ const userSchema = new mongoose.Schema({
         type : String,
         unique : true,
         sparse : true,
-        trim : true
+        trim : true,
+        lowercase : true   // logins are not case-sensitive
     },
     password : {
-        type : String
+        type : String,
+        select : false     // never returned unless a query asks for it with .select('+password')
     },
     phone : {
         type : String,
@@ -54,17 +56,45 @@ const userSchema = new mongoose.Schema({
     // Stores a HASH of the email OTP, never the code itself
     otp : {
         type : String,
-        default : null
+        default : null,
+        select : false
     },
     otpExpires : {
         type : Date,
-        default : null
+        default : null,
+        select : false
     },
     // Wrong guesses for the current OTP. Locked at MAX_OTP_ATTEMPTS until a new OTP is sent.
+    // Set when the customer deletes their account. The row stays (orders point at it) but holds no personal data.
+    deletedAt : {
+        type : Date,
+        default : null
+    },
     otpAttempts : {
         type : Number,
-        default : 0
+        default : 0,
+        select : false
     }
+}, {
+    timestamps : true,
+    id : false,
+    toJSON : {
+        virtuals : true,
+        // Last line of defence: even if a query selected them, these never leave the server
+        transform(doc, ret) {
+            delete ret.password;
+            delete ret.otp;
+            delete ret.otpExpires;
+            delete ret.otpAttempts;
+            return ret;
+        }
+    },
+    toObject : { virtuals : true }
+});
+
+// The frontend reads `name`; the database stores `username`. One field, two names.
+userSchema.virtual('name').get(function () {
+    return this.username;
 });
 
 module.exports = mongoose.model('User', userSchema);
