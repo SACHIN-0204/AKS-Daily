@@ -118,6 +118,7 @@
     box-shadow: 0 8px 18px rgba(0,0,0,.35);
 }
 
+
 /* ================= RESPONSIVE ================= */
 
 @media(max-width:768px){
@@ -207,11 +208,11 @@
 
 /* ================= ACCESSIBILITY ================= */
 
-.navbar-links a:focus,
+/* .navbar-links a:focus,
 .btn-logout:focus{
     outline:2px solid #4caf50;
     outline-offset:3px;
-}
+} */
 
 /* ================= ANIMATION ================= */
 
@@ -277,5 +278,68 @@
 @media (min-width: 769px) {
     .navbar-toggle {
         display: none;
+    }
+}
+
+
+/* ---------- Christmas animated gradient ---------- */
+.navbar.christmas,
+.navbar-search-row.christmas {
+    background: linear-gradient( 
+        120deg,
+        #b3001b,   /* christmas red */
+        #0b6e4f,   /* pine green */
+        #d4af37,   /* gold */
+        #b3001b,
+        #0b6e4f
+) ;
+    background-size: 300% 300%;
+    animation: xmasGradient 12s ease infinite;
+    position: relative;
+    color: #fff;
+} 
+
+.navbar.christmas a,
+.navbar.christmas .btn-logout {
+    color: #fff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.navbar.christmas a:hover {
+    color: #ffe9a8;
+}
+
+@keyframes xmasGradient {
+    0%   { background-position: 0% 50%; }
+    50%  { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+}
+
+/* Twinkling lights strip along the bottom of the navbar */
+.navbar.christmas::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -4px;
+    height: 8px;
+    background:
+        radial-gradient(circle, #ff3b3b 35%, transparent 40%) 0 0 / 28px 8px repeat-x,
+        radial-gradient(circle, #ffd84d 35%, transparent 40%) 14px 0 / 28px 8px repeat-x;
+    animation: xmasTwinkle 1.6s ease-in-out infinite alternate;
+    pointer-events: none;
+}
+
+@keyframes xmasTwinkle {
+    from { opacity: 0.4; filter: brightness(0.8); }
+    to   { opacity: 1;   filter: brightness(1.4); }
+}
+
+/* Accessibility: respect users who prefer less motion */
+@media (prefers-reduced-motion: reduce) {
+    .navbar.christmas,
+    .navbar-search-row.christmas,
+    .navbar.christmas::after {
+        animation: none;
     }
 }

@@ -47,11 +47,13 @@ function App() {
     dispatch(fetchProducts());
   }, [dispatch]);
 
+
   return (
    <Router>
     <ToastProvider >
      <ScrollToTop />
      <Navbar />
+    
      <div className="main-content">
         <InstallPrompt />
         <Suspense fallback={<PageLoading />}>

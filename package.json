@@ -1,9 +1,9 @@
 {
-  "name": "apna_basket",
+  "name": "aks_daily",
   "version": "1.0.0",
   "description": "",
   "license": "ISC",
-  "author": "",
+  "author": "Sachin",
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
@@ -16,7 +16,10 @@
     "seed": "npm --prefix backend run seed"
   },
   "dependencies": {
+    "canvas-confetti": "^1.9.4",
     "concurrently": "^10.0.3",
-    "http-proxy-middleware": "^3.0.7"
+    "http-proxy-middleware": "^3.0.7",
+    "motion": "^15.0.3",
+    "react-snowfall": "^2.4.0"
   }
 }

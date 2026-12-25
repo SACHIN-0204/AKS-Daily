@@ -76,7 +76,7 @@ app.get("/.well-known/assetlinks.json", (req, res) => {
 // Anything else under /api is a JSON 404, never the React page
 app.use("/api", (req, res) => res.status(404).json({ message: "Not found" }));
 
-if (process.env.NODE_ENV === "production") {
+if (process.env.NODE_ENV === "production" && require("fs").existsSync(path.join(__dirname, "../frontend/build/index.html")))  {
   const build = path.join(__dirname, "../frontend/build");
   app.use(express.static(build, {
     index: false,

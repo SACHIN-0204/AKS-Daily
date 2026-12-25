@@ -16,30 +16,26 @@ if (!user || !pass) {
 // Gmail transporter
 // Using service: "gmail" lets Nodemailer configure Gmail's SMTP
 // settings automatically.
-const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-        user,
-        pass: pass ? pass.replace(/\s/g, "") : undefined,
-    },
+const dns = require("dns").promises;
 
-    // Timeouts prevent your API from hanging indefinitely
-    connectionTimeout: 30000,
-    greetingTimeout: 30000,
-    socketTimeout: 60000,
-});
-
-// Verify SMTP connection when the server starts
-transporter.verify()
-    .then(() => {
-        console.log("Email SMTP connection successful");
-    })
-    .catch((error) => {
-        console.error("Email SMTP connection failed:", {
-            code: error.code,
-            message: error.message,
-        });
+const getTransporter = async () => {
+    const [ip] = await dns.resolve4("smtp.gmail.com");
+    return nodemailer.createTransport({
+        host: ip,
+        port: 465,
+        secure: true,
+        tls: { servername: "smtp.gmail.com" },
+        auth: { user, pass: pass ? pass.replace(/\s/g, "") : undefined },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 60000,
     });
+};
+
+getTransporter()
+    .then((t) => t.verify())
+    .then(() => console.log("Email SMTP connection successful"))
+    .catch((error) => console.error("Email SMTP connection failed:", error.code, error.message));
 
 const sendEmail = async (to, subject, html, options = {}) => {
     if (!user || !pass) {
@@ -61,7 +57,7 @@ const sendEmail = async (to, subject, html, options = {}) => {
             mailOptions.replyTo = options.replyTo;
         }
 
-        const info = await transporter.sendMail(mailOptions);
+        const info = await (await getTransporter()).sendMail(mailOptions);
 
         console.log("Verification email sent:", {
             messageId: info.messageId,
