@@ -10,6 +10,7 @@ import InstallPrompt from './components/InstallPrompt';
 import AddProducts from './admin/AddProducts';
 import ManageProducts from './admin/ManageProducts';
 import EditProduct from './admin/EditProduct';
+import RequireAdmin from './components/RequireAdmin';
 import { ToastProvider } from "./components/Toast";
 
 const PageLoading = () => <div style={{minHeight:'50vh',display:'grid',placeItems:'center'}}>Loading…</div>;
@@ -77,13 +78,16 @@ function App() {
           <Route path="/profile" element={<Profile />} />
           <Route path="/myorders" element={<MyOrders />} />
           <Route path="/orders/:id" element={<OrderDetail />} />
-          <Route path="/admin" element={<AdminDashboard />} />
-          <Route path="/admin/add-product" element={<AddProducts />} />
-          <Route path="/admin/orders" element={<AdminOrders />} />
-          {/* <Route path="/admin/products" element={<AdminProducts />} /> */}
-          <Route path="/admin/products" element={<ManageProducts />} />
-          <Route path="/admin/users" element={<AdminUsers />} />
-          <Route path="/admin/edit-product/:id" element={<EditProduct />} />
+          {/* Deny by default: every admin screen MUST be nested here so RequireAdmin guards it */}
+          <Route path="/admin" element={<RequireAdmin />}>
+            <Route index element={<AdminDashboard />} />
+            <Route path="add-product" element={<AddProducts />} />
+            <Route path="orders" element={<AdminOrders />} />
+            <Route path="products" element={<ManageProducts />} />
+            <Route path="users" element={<AdminUsers />} />
+            <Route path="edit-product/:id" element={<EditProduct />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>
 </Suspense>

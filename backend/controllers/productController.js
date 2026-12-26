@@ -123,10 +123,22 @@ const getCategories = async (req, res) => {
   }
 };
 
-// @desc    Get a single product by ID
-const getProductById = async (req, res) => {
+// @desc    One product including hidden ones (admin only, used by the edit screen)
+const getAdminProductById = async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
+    if (!product) return res.status(404).json({ message: "Product not found" });
+    res.status(200).json(product);
+  } catch (error) {
+    if (error.name === "CastError") return res.status(404).json({ message: "Product not found" });
+    res.status(500).json({ message: "Server error" });
+  }
+};
+
+// @desc    Get a single product by ID (public: hidden products do not exist here)
+const getProductById = async (req, res) => {
+  try {
+    const product = await Product.findOne({ _id: req.params.id, isActive: { $ne: false } }).select("-imagePublicId");
     if (!product) return res.status(404).json({ message: "Product not found" });
     res.status(200).json(product);
   } catch (error) {
@@ -197,4 +209,4 @@ const deleteProduct = async (req, res) => {
   }
 };
 
-module.exports = { getAdminProducts, getProducts, getCategories, getProductById, createProduct, updateProduct, deleteProduct };
+module.exports = { getAdminProducts, getAdminProductById, getProducts, getCategories, getProductById, createProduct, updateProduct, deleteProduct };

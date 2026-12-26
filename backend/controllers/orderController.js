@@ -111,7 +111,8 @@ const createOrder = async (req, res) => {
 
         // 1. Load the real products (real prices and stock) from the database
         const wanted = mergeItems(orderItems);
-        const products = await Product.find({ _id: { $in: [...wanted.keys()] } });
+        // Hidden products are not loaded, so neither their name nor their price can be read back
+        const products = await Product.find({ _id: { $in: [...wanted.keys()] }, isActive: { $ne: false } });
         const productMap = new Map(products.map((p) => [String(p._id), p]));
 
         // 2. Check availability
@@ -187,7 +188,8 @@ const quoteOrder = async (req, res) => {
     try {
         const { orderItems, studentEmail } = req.body;
         const wanted = mergeItems(orderItems);
-        const products = await Product.find({ _id: { $in: [...wanted.keys()] } });
+        // Hidden products are not loaded, so neither their name nor their price can be read back
+        const products = await Product.find({ _id: { $in: [...wanted.keys()] }, isActive: { $ne: false } });
         const productMap = new Map(products.map((p) => [String(p._id), p]));
 
         const unavailable = findUnavailable(wanted, productMap);

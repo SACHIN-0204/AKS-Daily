@@ -10,6 +10,7 @@ const connectDB = require("./config/db");
 const { assertEnv } = require("./config/env");
 const { securityHeaders } = require("./middleware/securityHeaders");
 const { apiLimiter } = require("./middleware/rateLimiters");
+const { accessGate } = require("./middleware/accessGate");
 const { expireUnpaidOrders } = require("./utils/orderService");
 const { webhook } = require("./controllers/paymentController");
 
@@ -31,6 +32,12 @@ app.use(cors({
   credentials: true,
 }));
 
+// Rate limit first, then deny-by-default access control (config/accessPolicy.js). Both sit in front of
+// every /api handler, including the two registered directly below. Health checks and Razorpay's
+// webhook are not rate limited.
+const UNLIMITED = /^\/(health|payments\/webhook)\/?$/i;
+app.use("/api", (req, res, next) => (UNLIMITED.test(req.path) ? next() : apiLimiter(req, res, next)), accessGate);
+
 // Liveness + database check for the load balancer, uptime monitor and `scripts/smoke.js`
 app.get("/api/health", (req, res) => {
   const dbUp = mongoose.connection.readyState === 1;
@@ -48,15 +55,7 @@ app.post("/api/payments/webhook", express.raw({ type: "*/*", limit: "100kb" }), 
 app.use(express.json({ limit: "100kb" }));
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));
 
-app.use("/api", apiLimiter);
-app.use("/api/auth", require("./routes/authRoutes"));
-app.use("/api/me", require("./routes/meRoutes"));
-app.use("/api/store", require("./routes/storeRoutes"));
-app.use("/api/contact", require("./routes/contactRoutes"));
-app.use("/api/products", require("./routes/productRoutes"));
-app.use("/api/orders", require("./routes/orderRoutes"));
-app.use("/api/payments", require("./routes/paymentRoutes"));
-app.use("/api/analytics", require("./routes/analyticsRoutes"));
+for (const [prefix, router] of require("./routes")) app.use(`/api${prefix}`, router);
 
 // Android "Digital Asset Links": proves to Android that this website and the Play Store app belong to the
 // same owner, which lets a Trusted Web Activity app open the site full-screen (no browser address bar) and

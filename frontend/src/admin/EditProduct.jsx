@@ -41,7 +41,9 @@ const EditProduct = () => {
   useEffect(() => {
     const loadProduct = async () => {
       try {
-        const res = await fetch(`/api/products/${id}`);
+        const res = await fetch(`/api/products/admin/${id}`, {
+          headers: { Authorization: `Bearer ${user?.token}` },
+        });
         if (!res.ok) { setNotFound(true); return; }
         const p = await res.json();
         setFormData({
@@ -64,7 +66,7 @@ const EditProduct = () => {
       }
     };
     loadProduct();
-  }, [id]);
+  }, [id, user?.token]);
 
   // Preview for a newly chosen image
   useEffect(() => {

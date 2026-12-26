@@ -172,12 +172,16 @@ const verifyOtp = async (req, res) => {
       return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
     }
 
-    if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
+    // Count the attempt BEFORE checking the code, in one atomic step, so parallel guesses cannot pass the limit
+    const claimed = await User.updateOne(
+      { _id: user._id, otpAttempts: { $not: { $gte: MAX_OTP_ATTEMPTS } } },
+      { $inc: { otpAttempts: 1 } }
+    );
+    if (claimed.modifiedCount !== 1) {
       return res.status(429).json({ message: 'Too many wrong attempts. Please request a new OTP.' });
     }
 
     if (!otpMatches(user.otp, otp)) {
-      await User.updateOne({ _id: user._id }, { $inc: { otpAttempts: 1 } });
       return res.status(400).json({ message: 'Invalid OTP' });
     }
 
@@ -365,12 +369,16 @@ const verifyPhoneOtp = async (req, res) => {
     if (!record || record.expiresAt < new Date()) {
       return res.status(400).json({ message: 'This code has expired. Please request a new one.' });
     }
-    if (record.attempts >= PHONE_MAX_ATTEMPTS) {
+    // Same atomic claim as the email code above
+    const claimed = await PhoneOtp.updateOne(
+      { _id: record._id, attempts: { $not: { $gte: PHONE_MAX_ATTEMPTS } } },
+      { $inc: { attempts: 1 } }
+    );
+    if (claimed.modifiedCount !== 1) {
       return res.status(429).json({ message: 'Too many wrong attempts. Please request a new code.' });
     }
 
     if (!hashMatches(record.otpHash, phone, otp)) {
-      await PhoneOtp.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
       return res.status(400).json({ message: 'That code is not correct.' });
     }
 
