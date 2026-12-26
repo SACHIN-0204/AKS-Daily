@@ -157,10 +157,10 @@ const registerUser = async (req, res) => {
 };
 
 const verifyOtp = async (req, res) => {
-  const { email, otp } = req.body;
+  const { email, otp, password } = req.body;
 
   try {
-    const user = email ? await User.findOne({ email }).select('+otp +otpExpires +otpAttempts') : null;
+    const user = email ? await User.findOne({ email }).select('+otp +otpExpires +otpAttempts +password') : null;
 
     // Same answer for "no such user" and "already verified": never hand out a token
     // here without a correct OTP, and don't reveal which emails have accounts.
@@ -183,6 +183,12 @@ const verifyOtp = async (req, res) => {
 
     if (!otpMatches(user.otp, otp)) {
       return res.status(400).json({ message: 'Invalid OTP' });
+    }
+
+    // The code proves the email is yours; the password proves this sign-up is yours. Without this,
+    // someone else registering your address just before you verify would choose your password.
+    if (!user.password || !(await bcrypt.compare(password, user.password))) {
+      return res.status(400).json({ message: 'This sign-up was changed after you started it. Please register again.' });
     }
 
     user.verified = true;

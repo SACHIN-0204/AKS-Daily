@@ -10,6 +10,7 @@ const jwt = require("jsonwebtoken");
 const app = require("../index");
 const mounts = require("../routes");
 const { RULES, PUBLIC, accessFor } = require("../config/accessPolicy");
+const OBJECT_RULES = require("../config/resourceAccess");
 
 const ID = "0123456789abcdef01234567";
 const concrete = (path) => path.replace(":pin", "452001").replace(":id", ID);
@@ -56,6 +57,28 @@ test("the public endpoints are exactly this list (change it only on purpose)", (
         "POST /auth/register", "POST /auth/resend-otp", "POST /auth/verify-otp",
         "POST /contact", "POST /orders/quote", "POST /payments/webhook",
     ]);
+});
+
+test("every endpoint that takes an identifier declares how the record is protected", () => {
+    for (const [method, path] of RULES) {
+        if (path.includes(":")) assert.ok(OBJECT_RULES[`${method} ${path}`], `add ${method} ${path} to config/resourceAccess.js`);
+    }
+    const known = new Set(RULES.map(([m, p]) => `${m} ${p}`));
+    for (const key of Object.keys(OBJECT_RULES)) assert.ok(known.has(key), `${key} is not a real endpoint`);
+});
+
+test("owner-only endpoints carry the matching ownership guard", () => {
+    const guards = {};
+    for (const [prefix, router] of mounts) {
+        for (const { route } of router.stack) {
+            if (!route) continue;
+            for (const layer of route.stack) {
+                if (layer.handle.objectRule) guards[`${layer.method.toUpperCase()} ${prefix}${route.path}`] = layer.handle.objectRule;
+            }
+        }
+    }
+    const expected = Object.fromEntries(Object.entries(OBJECT_RULES).filter(([, rule]) => rule.startsWith("owner")));
+    assert.deepEqual(guards, expected);
 });
 
 test("a parameter rule never loosens a stricter fixed path", () => {

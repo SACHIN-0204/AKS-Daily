@@ -1,5 +1,4 @@
 const crypto = require("crypto");
-const mongoose = require("mongoose");
 const Order = require("../models/Order");
 const { getRazorpay } = require("../utils/razorpay");
 const { confirmOnlinePayment } = require("../utils/orderService");
@@ -27,13 +26,7 @@ const announcePaid = (order) => {
 // The amount is taken from the saved order (which the server priced), never from the browser.
 const createOrder = async (req, res) => {
     try {
-        const { orderId } = req.body;
-        if (!mongoose.Types.ObjectId.isValid(orderId)) {
-            return res.status(400).json({ message: "Invalid order id" });
-        }
-
-        const order = await Order.findOne({ _id: orderId, user: req.user._id });
-        if (!order) return res.status(404).json({ message: "Order not found" });
+        const { order } = req; // ownership already checked (middleware/ownership.js)
 
         if (order.paymentMethod !== "Razorpay") {
             return res.status(400).json({ message: "This order is not an online payment order" });

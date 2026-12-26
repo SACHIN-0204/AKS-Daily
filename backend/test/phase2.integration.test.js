@@ -233,6 +233,7 @@ test("a paid online order that is cancelled is flagged for refund, not lost", as
 test("cancel loses the race to a payment that lands at the same moment", async () => {
     // Simulates: cancel read the order as payment_pending, then payment arrived before the update ran.
     const { cancelMyOrder } = require("../controllers/orderController");
+    const { requireOrder } = require("../middleware/ownership");
     const { token } = await login("9876500050");
     const product = await Product.create({ name: "Rice 5kg", description: "Basmati", category: "Staples", price: 400, stock: 5, imageUrl: "x" });
     const placed = await call("POST", "/api/orders", {
@@ -256,7 +257,10 @@ test("cancel loses the race to a payment that lands at the same moment", async (
     const user = await User.findOne({ phone: "9876500050" });
     const res = { code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
     try {
-        await cancelMyOrder({ params: { id: String(id) }, user }, res);
+        const req = { params: { id: String(id) }, user };
+        let cancelling; // same steps as the route
+        await requireOrder()(req, res, () => { cancelling = cancelMyOrder(req, res); });
+        await cancelling;
     } finally {
         Order.findOne = realFindOne;
     }

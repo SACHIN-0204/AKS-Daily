@@ -14,7 +14,7 @@
     "dev": "nodemon index.js",
     "seed": "node seed.js",
     "test": "node --test test/phase1.test.js test/slots.test.js test/hardening.test.js test/access-control.test.js",
-    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js",
+    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js test/isolation.integration.test.js",
     "test:http": "node --test test/http.test.js",
     "check-env": "node scripts/check-env.js",
     "migrate:phase2": "node scripts/migrate-phase2.js",

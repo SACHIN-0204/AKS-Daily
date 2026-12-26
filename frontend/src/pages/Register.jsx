@@ -74,6 +74,7 @@ const Register = () => {
         body: JSON.stringify({
           email: verificationEmail,
           otp: verificationCode,
+          password: formData.password,
         }),
       });
 

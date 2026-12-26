@@ -47,7 +47,8 @@ const verifyEmailOtp = (req, res, next) => {
   const b = req.body || {};
   if (!isStr(b.email) || !EMAIL_RE.test(clean(b.email))) return fail(res, "A valid email is required");
   if (!isStr(b.otp) || !/^\d{6}$/.test(clean(b.otp))) return fail(res, "OTP must be a 6-digit code");
-  req.body = { email: clean(b.email).toLowerCase(), otp: clean(b.otp) };
+  if (!isStr(b.password) || !b.password || b.password.length > 200) return fail(res, "Please enter the password you chose when registering");
+  req.body = { email: clean(b.email).toLowerCase(), otp: clean(b.otp), password: b.password };
   next();
 };
 

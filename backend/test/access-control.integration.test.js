@@ -158,5 +158,5 @@ test("parallel guesses cannot exceed the phone code attempt limit", async () => 
 
 test("parallel guesses cannot exceed the email code attempt limit", async () => {
     await User.create({ username: "new", email: "new@shop.in", otp: "x", otpExpires: new Date(Date.now() + 60000) });
-    assert.equal(await burst("/auth/verify-otp", { email: "new@shop.in", otp: "000000" }), 5);
+    assert.equal(await burst("/auth/verify-otp", { email: "new@shop.in", otp: "000000", password: "Passw0rd1" }), 5);
 });

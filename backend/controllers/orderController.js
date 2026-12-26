@@ -232,11 +232,10 @@ const getOrders = async (req, res) => {
 // @route   GET /api/orders/:id
 const getOrderById = async (req, res) => {
     try {
-        const filter = req.user.role === "admin" ? { _id: req.params.id } : { _id: req.params.id, user: req.user._id };
-        const order = await Order.findOne(filter)
-            .populate("user", "username email phone")
-            .populate("orderItems.productId", "name imageUrl unit");
-        if (!order) return res.status(404).json({ message: "Order not found" });
+        const order = await req.order.populate([
+            { path: "user", select: "username email phone" },
+            { path: "orderItems.productId", select: "name imageUrl unit" },
+        ]);
 
         const isOwner = String(order.user?._id || order.user) === String(req.user._id);
         res.json({ order, canCancel: isOwner && CUSTOMER_CANCELLABLE.includes(order.status) });
@@ -252,8 +251,7 @@ const getOrderById = async (req, res) => {
 // order is refunded (or flagged refund_pending if the automatic refund could not be sent).
 const cancelMyOrder = async (req, res) => {
     try {
-        const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
-        if (!order) return res.status(404).json({ message: "Order not found" });
+        const { order } = req;
 
         if (!CUSTOMER_CANCELLABLE.includes(order.status)) {
             return res.status(400).json({
@@ -372,8 +370,7 @@ const markRefunded = async (req, res) => {
 // @route   POST /api/orders/:id/reorder
 const reorder = async (req, res) => {
     try {
-        const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
-        if (!order) return res.status(404).json({ message: "Order not found" });
+        const { order } = req;
 
         const items = [];
         const skipped = [];
