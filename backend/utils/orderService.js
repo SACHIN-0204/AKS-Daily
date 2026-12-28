@@ -63,8 +63,9 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by 
         if (order.paymentStatus === "paid") {
             order.paymentStatus = await refundOrder(order);
         } else if (order.paymentStatus === "payment_pending") {
-            await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: "failed" } });
-            order.paymentStatus = "failed";
+            // Only if still unpaid: a payment may have landed (and been refunded) since we cancelled
+            const failed = await Order.updateOne({ _id: order._id, paymentStatus: "payment_pending" }, { $set: { paymentStatus: "failed" } });
+            order.paymentStatus = failed.modifiedCount ? "failed" : (await Order.findById(order._id)).paymentStatus;
         }
     }
     return order;
@@ -109,6 +110,29 @@ const confirmOnlinePayment = async (order, paymentId) => {
     return { outcome: "conflict", order: current };
 };
 
+// ---------------------------------------------------------------- is this payment really for this order?
+// A signature only proves that an order id and a payment id belong together. Money counts only when
+// Razorpay reports it CAPTURED, in rupees, for exactly the saved total.
+const paymentProblem = (order, payment) => {
+    if (!payment?.id || payment.order_id !== order.razorpayOrderId) return "belongs to another order";
+    if (payment.currency !== "INR") return "wrong currency";
+    if (payment.amount !== Math.round(order.totalPrice * 100)) return "wrong amount";
+    if (payment.status !== "captured") return `not captured (${payment.status})`;
+    return null;
+};
+
+// An authorized payment is only held on the customer's card or account: collect it
+const captureIfAuthorized = async (order, payment) => {
+    const amount = Math.round(order.totalPrice * 100);
+    if (payment.status !== "authorized" || payment.order_id !== order.razorpayOrderId || payment.amount !== amount) return payment;
+    try {
+        return await getRazorpay().payments.capture(payment.id, amount, "INR");
+    } catch (error) {
+        // Often means it was captured in the meantime: ask again
+        return getRazorpay().payments.fetch(payment.id);
+    }
+};
+
 // ---------------------------------------------------------------- abandoned payments
 // An online order reserves stock the moment it is created. If the customer closes the tab
 // without paying, release it once expiresAt passes. Before cancelling, ask Razorpay whether a
@@ -127,13 +151,15 @@ const expireUnpaidOrders = async () => {
         try {
             if (order.razorpayOrderId) {
                 const { items = [] } = await getRazorpay().orders.fetchPayments(order.razorpayOrderId);
-                const captured = items.find((p) => p.status === "captured");
-                if (captured) {
-                    await confirmOnlinePayment(order, captured.id);
+                let payment = items.find((p) => p.status === "captured") || items.find((p) => p.status === "authorized");
+                if (payment) {
+                    payment = await captureIfAuthorized(order, payment);
+                    const problem = paymentProblem(order, payment);
+                    if (!problem) await confirmOnlinePayment(order, payment.id);
+                    // Money is involved, so never cancel silently: leave it for the store to check
+                    else console.error(`Order ${order._id}: payment ${payment.id} ${problem}`);
                     continue;
                 }
-                // Authorized but not yet captured: still in flight, leave it for the next sweep
-                if (items.some((p) => p.status === "authorized")) continue;
             }
             const done = await cancelOrder(
                 { _id: order._id, paymentStatus: "payment_pending" },
@@ -157,5 +183,7 @@ module.exports = {
     refundOrder,
     cancelOrder,
     confirmOnlinePayment,
+    paymentProblem,
+    captureIfAuthorized,
     expireUnpaidOrders,
 };

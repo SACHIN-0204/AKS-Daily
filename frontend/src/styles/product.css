@@ -504,3 +504,16 @@
 .carousel-item:nth-child(4) .product-card { animation-delay: 0.2s; }
 .carousel-item:nth-child(5) .product-card { animation-delay: 0.25s; }
 .carousel-item:nth-child(6) .product-card { animation-delay: 0.3s; }
+/* Checkout: saved address summary, compact city/state/PIN row, items list */
+.checkout-address { border: 1px solid #d1d5db; border-radius: 10px; padding: 12px; }
+.checkout-address p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.checkout-address small { display: block; margin-top: 6px; }
+.link-button { background: none; border: 0; padding: 0; color: #c2410c; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.checkout-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; align-items: start; }
+.checkout-row input { min-width: 0; }
+.summary-items { list-style: none; margin: 0 0 12px; padding: 0 0 8px; border-bottom: 1px solid #e5e7eb; }
+.summary-items li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
+
+/* Checkout: shop payment QR */
+.checkout-qr { border: 1px solid #d1d5db; border-radius: 10px; padding: 12px; text-align: center; }
+.checkout-qr img { width: 100%; max-width: 320px; height: auto; background: #fff; }

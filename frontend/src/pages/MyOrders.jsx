@@ -64,7 +64,7 @@ const MyOrders = () => {
       if (!res.ok) throw new Error(data.message || "Could not cancel the order.");
 
       setOrders((prev) =>
-        prev.map((o) => (o._id === id ? { ...o, status: data.order.status, paymentStatus: data.order.paymentStatus } : o))
+        prev.map((o) => (o._id === id ? { ...o, status: data.order.status, paymentStatus: data.order.paymentStatus, canCancel: false } : o))
       );
       setNotice(data.message);
     } catch (err) {
@@ -113,7 +113,7 @@ const MyOrders = () => {
                   <p>Status: {order.status || "pending"}</p>
                   <p>Payment: {order.paymentMethod || "N/A"} ({PAYMENT_LABELS[order.paymentStatus] || "Pending"})</p>
                   <p>Date: {new Date(order.createdAt || order.timestamp).toLocaleDateString()}</p>
-                  {order.status === "pending" && (
+                  {order.canCancel && (
                     <button
                       type="button"
                       className="view-details-button"

@@ -12,10 +12,13 @@ const isStudentEmail = (email) => {
     return settings.STUDENT_EMAIL_SUFFIXES.some((suffix) => e.endsWith(suffix));
 };
 
+// Added up in whole paise, so floating point cannot drift by a paisa
+const sumLines = (lines) => lines.reduce((sum, l) => sum + Math.round(l.price * 100) * l.quantity, 0) / 100;
+
 /**
  * The one place where an order total is calculated.
  * itemsTotal: sum of (database price x quantity)
- * studentEmail: optional; discount applies only if it passes isStudentEmail
+ * studentEmail: pass ONLY an address proven to be the customer's (utils/student.js)
  */
 const calculateTotals = (itemsTotal, { studentEmail } = {}) => {
     const items = round2(itemsTotal);
@@ -38,4 +41,4 @@ const calculateTotals = (itemsTotal, { studentEmail } = {}) => {
     };
 };
 
-module.exports = { calculateTotals, isStudentEmail, normalizeEmail, round2 };
+module.exports = { calculateTotals, isStudentEmail, normalizeEmail, round2, sumLines };

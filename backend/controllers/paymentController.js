@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const Order = require("../models/Order");
 const { getRazorpay } = require("../utils/razorpay");
-const { confirmOnlinePayment } = require("../utils/orderService");
+const { confirmOnlinePayment, paymentProblem, captureIfAuthorized } = require("../utils/orderService");
 const { sendOrderEmailById } = require("../utils/orderEmail");
 const { notifyOrderSms } = require("../utils/notify");
 
@@ -89,6 +89,25 @@ const verifyPayment = async (req, res) => {
         const order = await Order.findOne({ razorpayOrderId: razorpay_order_id, user: req.user._id });
         if (!order) return res.status(404).json({ message: "No order found for this payment" });
 
+        // Already recorded (double click, or the webhook got here first)
+        if (order.paymentStatus === "paid" && order.razorpayPaymentId === razorpay_payment_id) {
+            return res.status(200).json({ message: "Payment verified successfully!", order });
+        }
+
+        let payment;
+        try {
+            payment = await captureIfAuthorized(order, await getRazorpay().payments.fetch(razorpay_payment_id));
+        } catch (error) {
+            console.error(`Could not check payment ${razorpay_payment_id}:`, error?.error?.description || error.message);
+            // Nothing is marked paid. The webhook or the sweep will confirm it.
+            return res.status(503).json({ message: "We are still confirming your payment. Please check My Orders in a few minutes before paying again." });
+        }
+        const problem = paymentProblem(order, payment);
+        if (problem) {
+            console.error(`Order ${order._id}: payment ${razorpay_payment_id} ${problem}`);
+            return res.status(409).json({ message: "We could not confirm this payment. Please contact the store before paying again." });
+        }
+
         const result = await confirmOnlinePayment(order, razorpay_payment_id);
 
         if (result.outcome === "paid") {
@@ -132,7 +151,9 @@ const webhook = async (req, res) => {
             const razorpayOrderId = payment?.order_id || event.payload?.order?.entity?.id;
             if (payment?.id && razorpayOrderId) {
                 const order = await Order.findOne({ razorpayOrderId });
-                if (order) {
+                const problem = order && paymentProblem(order, payment);
+                if (problem) console.error(`Webhook: order ${order._id}, payment ${payment.id} ${problem}`);
+                if (order && !problem) {
                     const result = await confirmOnlinePayment(order, payment.id);
                     if (result.outcome === "paid") announcePaid(result.order);
                 }

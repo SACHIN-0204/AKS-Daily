@@ -8,6 +8,7 @@ import { useStoreConfig } from "../hooks/useStoreConfig";
 import { payForOrder, PaymentCancelled } from "../utils/razorpay";
 import { useT } from "../i18n/LanguageContext";
 import PhoneLogin from "../components/PhoneLogin";
+import StudentDiscount from "../components/StudentDiscount";
 import "../styles/product.css";
 
 const NEW_ADDRESS = "new";
@@ -31,7 +32,7 @@ const Checkout = () => {
   const [phone, setPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash on Delivery");
   const [studentBypass, setStudentBypass] = useState(false);
-  const [studentEmail, setStudentEmail] = useState("");
+  const [requote, setRequote] = useState(0); // bump to fetch a fresh total
 
   const [pinState, setPinState] = useState("idle"); // idle | ok | no
   const [slotDays, setSlotDays] = useState(null);   // null = still loading
@@ -51,7 +52,6 @@ const Checkout = () => {
     () => cartItems.map((item) => ({ productId: item._id, quantity: item.quantity })),
     [cartItems]
   );
-  const studentValid = studentBypass && /^\S+@\S+\.\S+$/.test(studentEmail.trim());
 
   // ---- saved addresses and phone (once the customer is signed in)
   useEffect(() => {
@@ -121,8 +121,8 @@ const Checkout = () => {
       try {
         const res = await fetch("/api/orders/quote", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ orderItems, studentEmail: studentValid ? studentEmail.trim() : "" }),
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ orderItems, studentBypass }),
         });
         const data = await res.json().catch(() => ({}));
         if (!alive) return;
@@ -136,7 +136,7 @@ const Checkout = () => {
       }
     }, 300);
     return () => { alive = false; clearTimeout(timer); };
-  }, [orderItems, studentValid, studentEmail]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderItems, studentBypass, token, requote]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const unavailable = quote?.unavailable || [];
   const blocked = unavailable.length > 0 || pinState === "no";
@@ -172,7 +172,7 @@ const Checkout = () => {
     if (!orderItems.length) return setMessage({ type: "error", text: t("checkout.err.empty") });
     if (pinState === "no") return setMessage({ type: "error", text: t("checkout.err.pin") });
     if (config.slotsEnabled && !slotId) return setMessage({ type: "error", text: t("checkout.err.slot") });
-    if (studentBypass && !studentValid) return setMessage({ type: "error", text: t("checkout.err.student") });
+    if (studentBypass && !quote?.studentDiscountApplied) return setMessage({ type: "error", text: t("checkout.err.student") });
 
     submitting.current = true;
     setLoading(true);
@@ -192,11 +192,12 @@ const Checkout = () => {
           contactPhone: phone.trim(),
           ...(config.slotsEnabled ? { deliverySlot: slotId } : {}),
           paymentMethod,
-          studentBypass: studentValid,
-          studentEmail: studentValid ? studentEmail.trim() : "",
+          studentBypass,
+          expectedTotal: quote.totalPrice,
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (data.priceChanged) setRequote((n) => n + 1);
       if (!res.ok) throw new Error(data.message || t("checkout.err.place"));
 
       if (paymentMethod === "Razorpay") await pay(data.order);
@@ -326,18 +327,7 @@ const Checkout = () => {
             </label>
           </div>
 
-          <div className="student-bypass-card">
-            <label className="student-toggle">
-              <input type="checkbox" checked={studentBypass} onChange={(e) => setStudentBypass(e.target.checked)} /> {t("checkout.student")}
-            </label>
-            <p>{t("checkout.studentText")}</p>
-            {studentBypass && (
-              <>
-                <input className="student-input" type="email" placeholder={t("checkout.studentPlaceholder")} value={studentEmail} onChange={(e) => setStudentEmail(e.target.value)} />
-                {studentEmail && quote && !quote.studentDiscountApplied && <small style={{ color: "#c0392b" }}>{t("checkout.studentInvalid")}</small>}
-              </>
-            )}
-          </div>
+          <StudentDiscount token={token} checked={studentBypass} onToggle={setStudentBypass} onVerified={() => setRequote((n) => n + 1)} />
 
           {message.text && <div className={`auth-message ${message.type}`}>{message.text}</div>}
           {pendingOrder && (

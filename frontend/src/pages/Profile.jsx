@@ -4,11 +4,12 @@ import { AuthContext } from "../context/AuthContext";
 import { orderRef } from "../utils/orderLabels";
 import { useT } from "../i18n/LanguageContext";
 import "../styles/product.css";
+import "../styles/orderDetail.css";
 
 const Profile = () => {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
-  const { t, tm, tOr } = useT();
+  const { t, tm, tOr, locale } = useT();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteText, setDeleteText] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -18,6 +19,8 @@ const Profile = () => {
   const [error, setError] = useState("");
   const [addresses, setAddresses] = useState([]);
   const [addressNote, setAddressNote] = useState("");
+  const [cancelingId, setCancelingId] = useState("");
+  const [cancelNote, setCancelNote] = useState({ id: "", type: "", text: "" });
 
   const token = user?.token;
 
@@ -95,6 +98,26 @@ const Profile = () => {
     fetchOrders();
   }, [user]);
 
+  const cancelOrder = async (order) => {
+    if (!window.confirm(t("orders.confirmCancel", { ref: orderRef(order) }))) return;
+    const id = order._id;
+    setCancelingId(id);
+    setCancelNote({ id: "", type: "", text: "" });
+    try {
+      const res = await fetch(`/api/orders/${id}/cancel`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Could not cancel the order");
+      setOrders((prev) =>
+        prev.map((o) => (o._id === id ? { ...o, status: data.order.status, paymentStatus: data.order.paymentStatus, canCancel: false } : o))
+      );
+      setCancelNote({ id, type: "success", text: data.message });
+    } catch (err) {
+      setCancelNote({ id, type: "error", text: err.message });
+    } finally {
+      setCancelingId("");
+    }
+  };
+
   if (!user) {
     return (
       <div className="product-detail-page">
@@ -161,7 +184,16 @@ const Profile = () => {
                   <h3>{t("orders.number", { ref: orderRef(order) })}</h3>
                   <p>{t("orders.total", { total: Number(order.totalPrice || 0).toFixed(2) })}</p>
                   <p>{t("profile.orderStatus", { status: tOr(`orderStatus.${order.status || "pending"}`, order.status) })}</p>
-                  <p>{t("profile.orderPayment", { payment: order.paymentMethod === "Razorpay" ? t("order.methodOnline") : t("order.methodCod") })}</p>
+                  <p>{t("profile.orderPayment", { payment: order.paymentMethod === "Razorpay" ? t("order.methodOnline") : order.paymentMethod === "UPI QR" ? t("order.methodQr") : t("order.methodCod") })}</p>
+                  {order.canCancel && (
+                    <>
+                      <p><small>{t("profile.cancelUntil", { time: new Date(order.cancelUntil).toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })}</small></p>
+                      <button type="button" className="danger-button" disabled={cancelingId === order._id} onClick={() => cancelOrder(order)}>
+                        {cancelingId === order._id ? t("track.cancelling") : t("track.cancelOrder")}
+                      </button>
+                    </>
+                  )}
+                  {cancelNote.id === order._id && <div className={`auth-message ${cancelNote.type}`}>{tm(cancelNote.text)}</div>}
                 </div>
               </div>
             ))}

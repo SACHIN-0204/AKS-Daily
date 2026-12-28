@@ -48,7 +48,7 @@ const orderSchema = new mongoose.Schema(
             label: { type: String },
         },
 
-        paymentMethod: { type: String, enum: ["Cash on Delivery", "Razorpay"], default: "Cash on Delivery" },
+        paymentMethod: { type: String, enum: ["Cash on Delivery", "Razorpay", "UPI QR"], default: "Cash on Delivery" },
         paymentStatus: { type: String, enum: PAYMENT_STATUSES, default: "cod_pending" },
         status: { type: String, enum: ORDER_STATUSES, default: "pending", index: true },
 

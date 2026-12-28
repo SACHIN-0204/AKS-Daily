@@ -29,6 +29,10 @@ const RULES = [
     ["PUT", "/me/addresses/:id", USER],
     ["DELETE", "/me/addresses/:id", USER],
 
+    ["GET", "/me/student", USER],
+    ["POST", "/me/student", USER],
+    ["POST", "/me/student/verify", USER],
+
     ["GET", "/store/config", PUBLIC],
     ["GET", "/store/slots", PUBLIC],
     ["GET", "/store/pincode/:pin", PUBLIC],

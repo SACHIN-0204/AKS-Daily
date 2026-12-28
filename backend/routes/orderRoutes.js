@@ -2,6 +2,7 @@ const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
 const { admin } = require("../middleware/adminMiddleware");
 const validate = require("../middleware/validate");
+const { optionalAuth } = require("../middleware/optionalAuth");
 const { requireOrder } = require("../middleware/ownership");
 const { orderLimiter, quoteLimiter } = require("../middleware/rateLimiters");
 const {
@@ -13,7 +14,7 @@ const router = express.Router();
 router.route("/").post(protect, orderLimiter, validate.order, createOrder).get(protect, admin, getOrders);
 
 // Fixed paths first, so "quote" and "myorders" are never mistaken for an order id
-router.post("/quote", quoteLimiter, validate.quote, quoteOrder);
+router.post("/quote", quoteLimiter, optionalAuth, validate.quote, quoteOrder);
 router.get("/myorders", protect, myOrders);
 
 router.get("/:id", protect, validate.objectIdParam(), requireOrder({ adminMayRead: true }), getOrderById);

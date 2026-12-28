@@ -302,3 +302,44 @@ test("order numbers are unique and increasing under parallel orders", async () =
     assert.equal(new Set(numbers).size, 8);
     assert.equal((await Product.findById(p._id)).stock, 42);
 });
+
+test("cancel is refused after the 10 hour window, and the order list says so", async () => {
+    const { token } = await login("9876500040");
+    const product = await Product.create({ name: "Rice 1kg", description: "Rice", category: "Staples", price: 90, stock: 5, imageUrl: "x" });
+    const placed = await call("POST", "/api/orders", {
+        token,
+        body: { orderItems: [{ productId: product._id, quantity: 1 }], address, contactPhone: "9876500040" },
+    });
+    assert.equal(placed.status, 201, JSON.stringify(placed.data));
+    const id = placed.data.order._id;
+
+    await Order.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(id) },
+        { $set: { createdAt: new Date(Date.now() - 11 * 3600 * 1000) } }
+    );
+    const r = await call("POST", `/api/orders/${id}/cancel`, { token });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /within 10 hours/);
+    const list = await call("GET", "/api/orders/myorders", { token });
+    assert.equal(list.data.orders.find((o) => o._id === id).canCancel, false);
+});
+
+test("shop QR order waits for the store to confirm payment; cancelling a paid one flags a refund", async () => {
+    const token = await login("9876500050").then((r) => r.token);
+    const product = await Product.create({ name: "Oil 1L", description: "Oil", category: "Staples", price: 120, stock: 5, imageUrl: "x" });
+    const placed = await call("POST", "/api/orders", {
+        token,
+        body: { orderItems: [{ productId: product._id, quantity: 1 }], address, contactPhone: "9876500050", paymentMethod: "UPI QR" },
+    });
+    assert.equal(placed.status, 201, JSON.stringify(placed.data));
+    assert.equal(placed.data.order.paymentStatus, "payment_pending");
+    const id = placed.data.order._id;
+
+    // a customer cannot mark their own order as paid
+    assert.equal((await call("PUT", `/api/orders/${id}/paid`, { token })).status, 403);
+
+    await Order.updateOne({ _id: id }, { paymentStatus: "paid" });
+    const cancelled = await call("POST", `/api/orders/${id}/cancel`, { token });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.data));
+    assert.equal(cancelled.data.order.paymentStatus, "refund_pending");
+});

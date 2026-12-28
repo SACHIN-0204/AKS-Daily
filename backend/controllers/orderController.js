@@ -5,7 +5,8 @@ const Product = require("../models/Product");
 const User = require("../models/User");
 const Counter = require("../models/Counter");
 const settings = require("../config/settings");
-const { calculateTotals, isStudentEmail } = require("../utils/pricing");
+const { calculateTotals, sumLines } = require("../utils/pricing");
+const { verifiedStudentEmail } = require("../utils/student");
 const {
     FLOW, CUSTOMER_CANCELLABLE, ADMIN_CANCELLABLE,
     historyEntry, restoreStock, cancelOrder,
@@ -86,7 +87,7 @@ const createOrder = async (req, res) => {
     let orderSaved = false;
 
     try {
-        const { orderItems, address, contactPhone, deliverySlot, paymentMethod, studentBypass, studentEmail } = req.body;
+        const { orderItems, address, contactPhone, deliverySlot, paymentMethod, studentBypass, expectedTotal } = req.body;
 
         // Only deliver inside our service area (SERVICE_PINCODES in config/settings.js)
         if (!isServiceable(address.zipCode)) {
@@ -103,10 +104,10 @@ const createOrder = async (req, res) => {
             if (!slot) return res.status(400).json({ message: "Please choose a delivery time. The one you picked may have just closed." });
         }
 
-        if (studentBypass && !isStudentEmail(studentEmail)) {
-            return res.status(400).json({
-                message: "The student discount needs a college email (for example name@college.ac.in or name@college.edu).",
-            });
+        // From the account record, never from the request
+        const studentEmail = studentBypass ? verifiedStudentEmail(req.user) : "";
+        if (studentBypass && !studentEmail) {
+            return res.status(400).json({ message: "Please verify your college email to get the student discount." });
         }
 
         // 1. Load the real products (real prices and stock) from the database
@@ -121,8 +122,10 @@ const createOrder = async (req, res) => {
 
         // 3. Price the order from DATABASE prices
         const items = [...wanted].map(([id, quantity]) => ({ productId: id, quantity, price: productMap.get(id).price }));
-        const itemsTotal = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-        const totals = calculateTotals(itemsTotal, { studentEmail: studentBypass ? studentEmail : "" });
+        const totals = calculateTotals(sumLines(items), { studentEmail });
+        if (expectedTotal !== undefined && Math.round(expectedTotal * 100) !== Math.round(totals.totalPrice * 100)) {
+            return res.status(409).json({ message: "Prices have changed. Please check the new total and order again.", priceChanged: true });
+        }
 
         // 4. Reserve stock atomically. The condition stock >= quantity means two customers can
         //    never both buy the last item.
@@ -150,7 +153,7 @@ const createOrder = async (req, res) => {
             itemsTotal: totals.itemsTotal,
             deliveryFee: totals.deliveryFee,
             discount: totals.discount,
-            studentEmail: totals.studentDiscountApplied ? String(studentEmail).toLowerCase() : "",
+            studentEmail: totals.studentDiscountApplied ? studentEmail : "",
             totalPrice: totals.totalPrice,
             address,
             contactPhone,
@@ -186,14 +189,15 @@ const createOrder = async (req, res) => {
 // @route   POST /api/orders/quote
 const quoteOrder = async (req, res) => {
     try {
-        const { orderItems, studentEmail } = req.body;
+        const { orderItems, studentBypass } = req.body;
+        const studentEmail = studentBypass ? verifiedStudentEmail(req.user) : "";
         const wanted = mergeItems(orderItems);
         // Hidden products are not loaded, so neither their name nor their price can be read back
         const products = await Product.find({ _id: { $in: [...wanted.keys()] }, isActive: { $ne: false } });
         const productMap = new Map(products.map((p) => [String(p._id), p]));
 
         const unavailable = findUnavailable(wanted, productMap);
-        const itemsTotal = [...wanted].reduce((sum, [id, quantity]) => sum + (productMap.get(id)?.price || 0) * quantity, 0);
+        const itemsTotal = sumLines([...wanted].map(([id, quantity]) => ({ price: productMap.get(id)?.price || 0, quantity })));
         const totals = calculateTotals(itemsTotal, { studentEmail });
 
         res.json({ ...totals, unavailable });

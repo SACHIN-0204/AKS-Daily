@@ -28,8 +28,8 @@ const GROUPS = [
                 q: "Can I change my order after placing it?",
                 a: (
                     <>
-                        Call us as soon as possible. If your order hasn't been shipped yet, we'll do our best to update or cancel
-                        it. See our <Link to="/returns">Returns & Cancellations</Link> page.
+                        You can cancel from your profile within 10 hours of ordering, if packing hasn't started. For changes,
+                        call us as soon as possible. See our <Link to="/returns">Returns & Cancellations</Link> page.
                     </>
                 ),
             },

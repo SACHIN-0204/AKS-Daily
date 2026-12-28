@@ -10,7 +10,7 @@ const path = require("path");
 const mongoose = require("mongoose");
 const connectDB = require("../config/db");
 
-const STRIP = ["password", "otp", "otpExpires", "otpAttempts", "otpHash"];
+const STRIP = ["password", "otp", "otpExpires", "otpAttempts", "otpHash", "studentPending"];
 
 const run = async () => {
     await connectDB();

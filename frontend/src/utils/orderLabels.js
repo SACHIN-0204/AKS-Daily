@@ -26,9 +26,6 @@ export const shortOrderId = (id) => (id ? `AB-${String(id).slice(-6).toUpperCase
 // The number customers see: AB-10432 for new orders, a short id for older ones
 export const orderRef = (order) => order?.orderNumber || shortOrderId(order?._id);
 
-// Customers can cancel until the store starts packing
-export const canCustomerCancel = (order) => ["pending", "confirmed"].includes(order?.status);
-
 // An online order that was saved but not paid yet, and is still within its payment window
 export const canPayNow = (order) =>
   order?.paymentMethod === "Razorpay" &&

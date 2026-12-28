@@ -53,6 +53,13 @@ const userSchema = new mongoose.Schema({
         type : Boolean,
         default : false
     },
+    // A college email proven with an emailed code (utils/student.js). One account per address.
+    studentEmail : { type : String, unique : true, sparse : true, lowercase : true },
+    studentVerifiedAt : { type : Date },
+    studentPending : {
+        type : new mongoose.Schema({ email : String, hash : String, expiresAt : Date, sentAt : Date, attempts : Number }, { _id : false }),
+        select : false
+    },
     // Stores a HASH of the email OTP, never the code itself
     otp : {
         type : String,
@@ -86,6 +93,7 @@ const userSchema = new mongoose.Schema({
             delete ret.otp;
             delete ret.otpExpires;
             delete ret.otpAttempts;
+            delete ret.studentPending;
             return ret;
         }
     },

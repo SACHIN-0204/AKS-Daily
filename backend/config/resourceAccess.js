@@ -14,6 +14,7 @@ module.exports = {
     "PUT /orders/:id/cancel": "owner",
     "POST /orders/:id/cancel": "owner",
     "POST /orders/:id/reorder": "owner",
+    "PUT /orders/:id/paid": "admin",
     "PUT /orders/:id/refunded": "admin",
     "PUT /orders/:id/status": "admin",
     "POST /payments/order": "owner",                 // body.orderId

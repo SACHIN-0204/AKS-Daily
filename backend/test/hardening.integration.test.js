@@ -47,7 +47,17 @@ const address = { fullName: "Riya Sharma", street: "12 MG Road", city: "Indore",
 
 let admin, adminToken, customer, customerToken, product;
 
+// Razorpay is faked: it reports each payment as captured for exactly the order it paid
+const { getRazorpay } = require("../utils/razorpay");
+const paymentFor = async (razorpayOrderId, id) => {
+    const order = await Order.findOne({ razorpayOrderId });
+    return { id, order_id: razorpayOrderId, currency: "INR", status: "captured", amount: Math.round(order.totalPrice * 100) };
+};
+const paidOrders = new Map(); // payment id -> razorpay order id
+
 test.before(async () => {
+    process.env.RAZORPAY_KEY_ID ||= "rzp_test_key";
+    getRazorpay().payments.fetch = async (id) => paymentFor(paidOrders.get(id), id);
     await mongoose.connect(process.env.TEST_MONGO_URI);
     await mongoose.connection.dropDatabase();
     await User.syncIndexes();
@@ -164,19 +174,21 @@ test("admin status changes only move forward; cancelled/delivered are final; sto
 
 test("student discount is applied on the server and a fake student email is refused", async () => {
     await Order.deleteMany({});
-    const ok = await place({ studentBypass: true, studentEmail: "riya@iet.ac.in", orderItems: [{ productId: product._id, quantity: 2 }] });
+    await User.updateOne({ _id: customer._id }, { studentEmail: "riya@iet.ac.in", studentVerifiedAt: new Date() });
+    const ok = await place({ studentBypass: true, orderItems: [{ productId: product._id, quantity: 2 }] });
     assert.equal(ok.status, 201, JSON.stringify(ok.data));
     assert.equal(ok.data.order.discount, 20);
     assert.equal(ok.data.order.totalPrice, 220); // 200 + 40 - 20
 
     const stockBefore = (await Product.findById(product._id)).stock;
-    const bad = await place({ studentBypass: true, studentEmail: "riya@gmail.com" });
+    await User.updateOne({ _id: customer._id }, { $unset: { studentEmail: 1, studentVerifiedAt: 1 } });
+    const bad = await place({ studentBypass: true, studentEmail: "riya@iet.ac.in" }); // typed, not verified
     assert.equal(bad.status, 400);
     assert.equal((await Product.findById(product._id)).stock, stockBefore); // nothing reserved for a refused order
 
     // a browser cannot choose its own price
     const cheap = await place({ orderItems: [{ productId: product._id, quantity: 1, price: 1 }], totalPrice: 1, itemsTotal: 1 });
-    assert.equal(cheap.data.order.totalPrice, 140);
+    assert.equal(cheap.status, 400);
 });
 
 const online = async () => {
@@ -206,6 +218,7 @@ test("payment verify: bad signature refused, good one marks paid once (idempoten
     assert.equal((await pay({}, tokenFor(stranger))).status, 404);
     assert.equal((await Order.findById(id)).paymentStatus, "payment_pending");
 
+    paidOrders.set("pay_1", rzp);
     const first = await pay();
     assert.equal(first.status, 200, JSON.stringify(first.data));
     const again = await pay();
@@ -218,7 +231,7 @@ test("payment verify: bad signature refused, good one marks paid once (idempoten
 
 test("payment webhook: signed event marks the order paid; wrong signature does not", async () => {
     const { id, rzp } = await online();
-    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: "pay_w1", order_id: rzp } } } });
+    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: await paymentFor(rzp, "pay_w1") } } });
     const goodSig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest("hex");
 
     assert.equal((await call("POST", "/api/payments/webhook", { raw: body, headers: { "x-razorpay-signature": "00".repeat(32) } })).status, 400);
@@ -243,6 +256,7 @@ test("cancelling an unpaid online order marks the payment failed and returns sto
     assert.equal((await Product.findById(product._id)).stock, 20);
 
     // The customer had already paid in the Razorpay window: money must not be lost
+    paidOrders.set("pay_late", rzp);
     const late = await call("POST", "/api/payments/verify", {
         token: customerToken,
         body: { razorpay_order_id: rzp, razorpay_payment_id: "pay_late", razorpay_signature: sign(rzp, "pay_late") },
@@ -274,7 +288,8 @@ test("expiry job cancels abandoned online orders (and only those) and releases t
 });
 
 test("quote endpoint prices a cart on the server and reports stock problems", async () => {
-    const q = await call("POST", "/api/orders/quote", { body: { orderItems: [{ productId: product._id, quantity: 2 }], studentEmail: "a@b.ac.in" } });
+    await User.updateOne({ _id: customer._id }, { studentEmail: "riya@iet.ac.in", studentVerifiedAt: new Date() });
+    const q = await call("POST", "/api/orders/quote", { token: customerToken, body: { orderItems: [{ productId: product._id, quantity: 2 }], studentBypass: true } });
     assert.equal(q.status, 200);
     assert.equal(q.data.itemsTotal, 200);
     assert.equal(q.data.discount, 20);

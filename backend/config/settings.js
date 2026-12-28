@@ -36,5 +36,9 @@ module.exports = {
     SLOT_LEAD_MINUTES: num(process.env.SLOT_LEAD_MINUTES, 60),
     // How many days can be booked: 2 = today and tomorrow.
     SLOT_DAYS_AHEAD: Math.max(1, Math.min(7, Math.floor(num(process.env.SLOT_DAYS_AHEAD, 2)))),
-    PAYMENT_METHODS: ["Cash on Delivery", "Razorpay"],
+    // A customer can cancel only within this many hours of placing the order (and before packing).
+    CANCEL_WINDOW_HOURS: num(process.env.CANCEL_WINDOW_HOURS, 10),
+    PAYMENT_METHODS: ["Cash on Delivery", "Razorpay", "UPI QR"],
+    // Show the Razorpay option at checkout. Off unless RAZORPAY_ENABLED=true; the payment code stays in place.
+    RAZORPAY_ENABLED: process.env.RAZORPAY_ENABLED === "true",
 };

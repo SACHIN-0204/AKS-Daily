@@ -56,9 +56,9 @@ const Returns = () => {
 
             <h2>Cancelling an order</h2>
             <p>
-                To cancel, contact us as soon as possible. We can cancel an order that hasn't been shipped yet. Once it has
-                shipped, we can't cancel it, but you can still report problems after delivery as described above. If we cancel
-                your order, any online payment is refunded and you'll get an email confirmation.
+                You can cancel an order yourself from your profile within 10 hours of placing it, as long as we haven't started
+                packing it. After that, please contact us. You can still report problems after delivery as described above. If
+                your order is cancelled, any online payment is refunded and you'll get an email confirmation.
             </p>
 
             <div className="info-note">

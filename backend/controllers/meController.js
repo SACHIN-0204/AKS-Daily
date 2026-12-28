@@ -144,7 +144,7 @@ const deleteMe = async (req, res) => {
             { _id: req.user._id },
             {
                 $set: { username: "Deleted user", addresses: [], verified: false, deletedAt: new Date(), otp: null, otpExpires: null, otpAttempts: 0 },
-                $unset: { email: 1, phone: 1, password: 1 },
+                $unset: { email: 1, phone: 1, password: 1, studentEmail: 1, studentVerifiedAt: 1, studentPending: 1 },
             }
         );
         if (phone) await PhoneOtp.deleteMany({ phone });

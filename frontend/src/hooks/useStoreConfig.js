@@ -8,6 +8,8 @@ const FALLBACK = {
   deliveryFee: STORE.deliveryFee,
   freeDeliveryAbove: 0,
   studentDiscountPercent: STORE.studentDiscountPercent,
+  cancelWindowHours: 10,
+  razorpayEnabled: false,
   slotsEnabled: false,
   serviceAreaEnabled: false,
 };

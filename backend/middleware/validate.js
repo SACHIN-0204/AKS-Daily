@@ -63,8 +63,15 @@ const phoneBody = (req, res, next) => {
 
 const PAYMENT_METHODS = ["Cash on Delivery", "Razorpay"];
 
+// Money and payment state are decided by the server. A request that tries to set them is refused.
+const SERVER_ONLY = ["price", "mrp", "total", "totalPrice", "itemsTotal", "subtotal", "discount", "discountPercent", "deliveryFee", "tax", "taxAmount", "amount", "paymentStatus", "status", "paidAt"];
+const setsServerFields = (b) =>
+  [b, ...(Array.isArray(b.orderItems) ? b.orderItems : [])].some((o) => o && typeof o === "object" && SERVER_ONLY.some((k) => Object.hasOwn(o, k)));
+const PRICING_REFUSED = "Prices and totals are set by the store and cannot be sent with an order.";
+
 const order = (req, res, next) => {
   const b = req.body || {};
+  if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
   if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
     return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
   }
@@ -75,7 +82,7 @@ const order = (req, res, next) => {
     if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
       return fail(res, "Invalid order item");
     }
-    orderItems.push({ productId: id, quantity }); // any client-sent price is dropped on purpose
+    orderItems.push({ productId: id, quantity });
   }
 
   const a = b.address;
@@ -95,10 +102,8 @@ const order = (req, res, next) => {
   const contactPhone = normalizePhone(rawPhone);
   if (!contactPhone) return fail(res, "Please enter a valid 10-digit mobile number so we can reach you for delivery");
 
-  const studentBypass = b.studentBypass === true;
-  if (studentBypass && !(isStr(b.studentEmail) && EMAIL_RE.test(clean(b.studentEmail)))) {
-    return fail(res, "The student discount needs a college email (for example name@college.ac.in or name@college.edu).");
-  }
+  // Only compared with the server's total (never used to price), so a changed price is not charged silently
+  if (b.expectedTotal !== undefined && !(Number.isFinite(b.expectedTotal) && b.expectedTotal >= 0)) return fail(res, "Invalid order");
   if (b.deliverySlot !== undefined && !isStr(b.deliverySlot)) return fail(res, "Invalid delivery time");
 
   req.body = {
@@ -110,8 +115,8 @@ const order = (req, res, next) => {
     contactPhone,
     deliverySlot: isStr(b.deliverySlot) ? clean(b.deliverySlot).slice(0, 40) : "",
     paymentMethod,
-    studentBypass,
-    studentEmail: studentBypass ? clean(b.studentEmail).toLowerCase() : "",
+    studentBypass: b.studentBypass === true,
+    expectedTotal: b.expectedTotal,
   };
   next();
 };
@@ -119,6 +124,7 @@ const order = (req, res, next) => {
 // Price quote: items + optional student email. No address, phone or login needed.
 const quote = (req, res, next) => {
   const b = req.body || {};
+  if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
   if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
     return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
   }
@@ -131,8 +137,7 @@ const quote = (req, res, next) => {
     }
     orderItems.push({ productId: id, quantity });
   }
-  const studentEmail = isStr(b.studentEmail) ? clean(b.studentEmail).toLowerCase() : "";
-  req.body = { orderItems, studentEmail };
+  req.body = { orderItems, studentBypass: b.studentBypass === true };
   next();
 };
 

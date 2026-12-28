@@ -65,6 +65,17 @@ const AdminOrders = () => {
     }
   };
 
+  // Shop QR money is checked by hand: "paid" after seeing it in the bank, "refunded" after sending it back
+  const recordPayment = async (order, action) => {
+    const question = action === 'paid' ? 'Have you seen this payment in your UPI/bank app?' : 'Have you sent the refund?';
+    if (!window.confirm(`${orderRef(order)}: ₹${Number(order.totalPrice || 0).toFixed(2)}. ${question}`)) return;
+    const res = await fetch(`/api/orders/${order._id}/${action}`, { method: 'PUT', headers: { Authorization: `Bearer ${user.token}` } });
+    const data = await res.json();
+    if (!res.ok) return setErrorMessage(data.message || 'Could not update the payment');
+    setErrorMessage("");
+    setOrders((prev) => prev.map((o) => (o._id === order._id ? { ...o, paymentStatus: data.order.paymentStatus } : o)));
+  };
+
   if (!user?.token) {
     return null;
   }
@@ -107,7 +118,13 @@ const AdminOrders = () => {
                 <td style={tdStyle}>{order.deliverySlot?.label || '—'}</td>
                 <td style={tdStyle}>₹{Number(order.totalPrice || 0).toFixed(2)}</td>
                 <td style={tdStyle}>
-                  {order.paymentMethod === 'Razorpay' ? 'Online' : 'COD'} · {paymentStatusLabel(order.paymentStatus)}
+                  {order.paymentMethod === 'Razorpay' ? 'Online' : order.paymentMethod === 'UPI QR' ? 'QR' : 'COD'} · {paymentStatusLabel(order.paymentStatus)}
+                  {order.paymentMethod === 'UPI QR' && order.paymentStatus === 'payment_pending' && (
+                    <button type="button" onClick={() => recordPayment(order, 'paid')}>Payment received</button>
+                  )}
+                  {order.paymentStatus === 'refund_pending' && (
+                    <button type="button" onClick={() => recordPayment(order, 'refunded')}>Mark refunded</button>
+                  )}
                 </td>
                 <td style={tdStyle}>{getOrderDate(order)}</td>
                 <td style={tdStyle}>

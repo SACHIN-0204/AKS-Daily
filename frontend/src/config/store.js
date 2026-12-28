@@ -7,6 +7,10 @@ export const STORE = {
     phone: "+91 7489001579",
     phoneHref: "tel:+917489001579",
     address: "Ambamoliya, Indore, Madhya Pradesh, India",
+    // Shop payment QR: put your QR image in frontend/public with this name
+    upiQrImage: "/shop-qr.png",
+    // Optional, for example "yourshop@okbank". Adds a "pay in UPI app" link for customers on their phone.
+    upiId: "Q066291209@ybl",
     deliveryFee: 40,
     // PIN codes we deliver to (display only - the server enforces SERVICE_PINCODES in backend/.env)
     servicePincodes: ["452001"],

@@ -130,7 +130,7 @@ const OrderDetail = () => {
       <div className="product-detail-card">
         <h1>{t("orders.number", { ref: orderRef(order) })}</h1>
         <p>
-          <strong>{tOr(`orderStatus.${order.status}`, order.status)}</strong> · {order.paymentMethod === "Razorpay" ? t("order.methodOnline") : t("order.methodCod")} ·{" "}
+          <strong>{tOr(`orderStatus.${order.status}`, order.status)}</strong> · {order.paymentMethod === "Razorpay" ? t("order.methodOnline") : order.paymentMethod === "UPI QR" ? t("order.methodQr") : t("order.methodCod")} ·{" "}
           {tOr(`payStatus.${order.paymentStatus}`, order.paymentStatus || "")}
         </p>
 
@@ -175,7 +175,7 @@ const OrderDetail = () => {
             </button>
           )}
         </div>
-        {!canCancel && !finished && <p><small>{t("track.packingNote")}</small></p>}
+        {!canCancel && !finished && <p><small>{t(["pending", "confirmed"].includes(order.status) ? "track.windowClosed" : "track.packingNote")}</small></p>}
       </div>
 
       <div className="product-detail-card" style={{ marginTop: 16 }}>

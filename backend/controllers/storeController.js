@@ -7,6 +7,8 @@ const getConfig = (req, res) => {
         deliveryFee: settings.DELIVERY_FEE,
         freeDeliveryAbove: settings.FREE_DELIVERY_ABOVE,
         studentDiscountPercent: settings.STUDENT_DISCOUNT_PERCENT,
+        razorpayEnabled: settings.RAZORPAY_ENABLED,
+        cancelWindowHours: settings.CANCEL_WINDOW_HOURS,
         slotsEnabled: slotsEnabled(),
         serviceAreaEnabled: serviceAreaEnabled(),
     });

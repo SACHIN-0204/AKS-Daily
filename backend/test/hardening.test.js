@@ -59,13 +59,13 @@ test("validate.register / login block weak input and operator injection", () => 
 });
 
 const goodOrder = () => ({
-    orderItems: [{ productId: "507f1f77bcf86cd799439011", quantity: 2, price: 1 }],
+    orderItems: [{ productId: "507f1f77bcf86cd799439011", quantity: 2 }],
     address: { fullName: "A", street: "S", city: "C", state: "ST", zipCode: "452001", isAdmin: true },
     contactPhone: "9876543210",
     paymentMethod: "Razorpay",
 });
 
-test("validate.order drops client prices/unknown fields and checks PIN, phone, quantity, method", () => {
+test("validate.order refuses client prices, drops unknown fields and checks PIN, phone, quantity, method", () => {
     const ok = run(validate.order, goodOrder());
     assert.equal(ok.out.nexted, true);
     assert.deepEqual(ok.req.body.orderItems, [{ productId: "507f1f77bcf86cd799439011", quantity: 2 }]);
@@ -80,7 +80,8 @@ test("validate.order drops client prices/unknown fields and checks PIN, phone, q
     assert.equal(bad({ orderItems: [{ productId: "x", quantity: 1 }] }), 400);
     assert.equal(bad({ orderItems: [{ productId: "507f1f77bcf86cd799439011", quantity: 0 }] }), 400);
     assert.equal(bad({ orderItems: [{ productId: "507f1f77bcf86cd799439011", quantity: 1000 }] }), 400);
-    assert.equal(bad({ studentBypass: true }), 400);
+    assert.equal(bad({ orderItems: [{ productId: "507f1f77bcf86cd799439011", quantity: 2, price: 1 }] }), 400);
+    assert.equal(bad({ totalPrice: 1 }), 400);
 });
 
 test("validate.orderStatus accepts only known statuses", () => {
