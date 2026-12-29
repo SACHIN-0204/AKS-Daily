@@ -8,6 +8,7 @@ import { useStoreConfig } from "../hooks/useStoreConfig";
 import { payForOrder, PaymentCancelled } from "../utils/razorpay";
 import { useT } from "../i18n/LanguageContext";
 import PhoneLogin from "../components/PhoneLogin";
+import { checkoutKey } from "../utils/checkoutKey";
 import StudentDiscount from "../components/StudentDiscount";
 import "../styles/product.css";
 
@@ -47,6 +48,7 @@ const Checkout = () => {
   // An online order that was created but not yet paid. Retrying pays THIS order; it never creates a second one.
   const [pendingOrder, setPendingOrder] = useState(null);
   const submitting = useRef(false);
+  const attempt = useRef({}); // repeated "Place order" of the same cart must not create two orders
 
   const orderItems = useMemo(
     () => cartItems.map((item) => ({ productId: item._id, quantity: item.quantity })),
@@ -183,10 +185,7 @@ const Checkout = () => {
         return;
       }
 
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
+      const body = JSON.stringify({
           orderItems,
           address,
           contactPhone: phone.trim(),
@@ -194,11 +193,16 @@ const Checkout = () => {
           paymentMethod,
           studentBypass,
           expectedTotal: quote.totalPrice,
-        }),
+        });
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "Idempotency-Key": checkoutKey(attempt, body) },
+        body,
       });
       const data = await res.json().catch(() => ({}));
       if (data.priceChanged) setRequote((n) => n + 1);
       if (!res.ok) throw new Error(data.message || t("checkout.err.place"));
+      attempt.current = {}; // saved: the next order gets a new key
 
       if (paymentMethod === "Razorpay") await pay(data.order);
       else finish(data.order, false);

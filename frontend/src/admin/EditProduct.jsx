@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useContext } from 'react';
+import React, { useEffect, useState, useContext, useRef } from 'react';
 import { AuthContext } from '../context/AuthContext';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -37,6 +37,8 @@ const EditProduct = () => {
     if (!user || user.role !== 'admin') navigate('/');
   }, [user, navigate]);
 
+  const loadedStock = useRef('');
+
   // Load the existing product
   useEffect(() => {
     const loadProduct = async () => {
@@ -57,6 +59,7 @@ const EditProduct = () => {
           stock: p.stock ?? '',
           isActive: p.isActive !== false,
         });
+        loadedStock.current = String(p.stock ?? '');
         setCurrentImage(p.imageUrl || '');
       } catch (err) {
         console.error(err);
@@ -103,8 +106,11 @@ const EditProduct = () => {
     setSaving(true);
     const data = new FormData();
     Object.entries(formData).forEach(([key, value]) => {
+      // Stock is sent only when the admin changed it, so saving a name never undoes recent sales
+      if (key === 'stock' && String(value) === loadedStock.current) return;
       data.append(key, typeof value === 'string' ? value.trim() : value);
     });
+    if (data.has('stock')) data.append('expectedStock', loadedStock.current);
     if (image) data.append('image', image); // only send if the admin picked a new one
 
     try {

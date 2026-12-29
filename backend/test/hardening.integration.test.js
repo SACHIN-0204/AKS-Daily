@@ -231,7 +231,7 @@ test("payment verify: bad signature refused, good one marks paid once (idempoten
 
 test("payment webhook: signed event marks the order paid; wrong signature does not", async () => {
     const { id, rzp } = await online();
-    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: await paymentFor(rzp, "pay_w1") } } });
+    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: (paidOrders.set("pay_w1", rzp), await paymentFor(rzp, "pay_w1")) } } });
     const goodSig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest("hex");
 
     assert.equal((await call("POST", "/api/payments/webhook", { raw: body, headers: { "x-razorpay-signature": "00".repeat(32) } })).status, 400);

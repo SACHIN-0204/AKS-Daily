@@ -17,6 +17,9 @@ echo "==> Checking the environment"
 echo "==> Building the website"
 (cd frontend && npm ci && npm run build)
 
+echo "==> Database rules for stock and quantities"
+(cd backend && npm run db:constraints) || echo "!! Database rules not applied (see message above). The app still validates every request."
+
 echo "==> Installing proxy settings"
 sudo cp deploy/aks-proxy.conf /etc/nginx/aks-proxy.conf && sudo nginx -t && sudo systemctl reload nginx
 

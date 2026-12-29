@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const Order = require("../models/Order");
+const WebhookEvent = require("../models/WebhookEvent");
 const { getRazorpay } = require("../utils/razorpay");
 const { confirmOnlinePayment, paymentProblem, captureIfAuthorized } = require("../utils/orderService");
 const { sendOrderEmailById } = require("../utils/orderEmail");
@@ -130,40 +131,73 @@ const verifyPayment = async (req, res) => {
     }
 };
 
-// @desc    Razorpay tells us a payment succeeded (works even if the customer closed the tab)
+// ---------------------------------------------------------------- webhook
+// The signature shows the message came from Razorpay. What we act on is still what the Razorpay API
+// says NOW: a message can be old, repeated or out of order.
+const ID = /^(pay|rfnd)_[A-Za-z0-9_]+$/;
+
+const onPaid = async (paymentId) => {
+    const payment = await getRazorpay().payments.fetch(paymentId);
+    if (typeof payment?.order_id !== "string") return;
+    const order = await Order.findOne({ razorpayOrderId: payment.order_id });
+    if (!order) return;
+    const problem = paymentProblem(order, payment);
+    if (problem) return console.error(`Webhook: order ${order._id}, payment ${paymentId} ${problem}`);
+    const result = await confirmOnlinePayment(order, payment.id);
+    if (result.outcome === "paid") announcePaid(result.order);
+};
+
+// A refund sent from the Razorpay dashboard: stop treating the order as paid
+const onRefund = async (paymentId, refundId) => {
+    const order = await Order.findOne({ razorpayPaymentId: paymentId });
+    if (!order) return;
+    const payment = await getRazorpay().payments.fetch(paymentId);
+    if (!(payment.amount_refunded >= Math.round(order.totalPrice * 100))) {
+        return console.error(`Order ${order._id}: partial refund on ${paymentId}, please review it`);
+    }
+    await Order.updateOne(
+        { _id: order._id, paymentStatus: { $in: ["paid", "refund_pending"] } },
+        { $set: { paymentStatus: "refunded", razorpayRefundId: refundId } }
+    );
+};
+
 // @route   POST /api/payments/webhook      (mounted with express.raw, BEFORE express.json)
 // @access  Public, but only accepted with a valid signature
 // Dashboard setup: Settings > Webhooks > URL https://<domain>/api/payments/webhook,
-// events payment.captured and order.paid, secret = RAZORPAY_WEBHOOK_SECRET.
+// events payment.captured, order.paid and refund.processed, secret = RAZORPAY_WEBHOOK_SECRET.
 const webhook = async (req, res) => {
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const signature = req.get("x-razorpay-signature");
+    const raw = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!secret || !signature || !raw || !safeEqual(hmacHex(secret, raw), signature)) {
+        return res.status(400).json({ message: "Invalid signature" });
+    }
+
+    let event;
     try {
-        const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-        const signature = req.get("x-razorpay-signature");
-        const raw = Buffer.isBuffer(req.body) ? req.body : null;
+        event = JSON.parse(raw.toString("utf8"));
+    } catch {
+        return res.status(400).json({ message: "Invalid body" });
+    }
 
-        if (!secret || !signature || !raw || !safeEqual(hmacHex(secret, raw), signature)) {
-            return res.status(400).json({ message: "Invalid signature" });
+    try {
+        const eventKey = crypto.createHash("sha256").update(raw).digest("hex");
+        if (await WebhookEvent.exists({ _id: eventKey })) return res.status(200).json({ received: true, duplicate: true });
+
+        const payment = event.payload?.payment?.entity;
+        const refund = event.payload?.refund?.entity;
+        if (["payment.captured", "order.paid"].includes(event.event) && ID.test(payment?.id)) {
+            await onPaid(payment.id);
+        } else if (event.event === "refund.processed" && ID.test(refund?.payment_id) && ID.test(refund?.id)) {
+            await onRefund(refund.payment_id, refund.id);
         }
 
-        const event = JSON.parse(raw.toString("utf8"));
-        if (["payment.captured", "order.paid"].includes(event.event)) {
-            const payment = event.payload?.payment?.entity;
-            const razorpayOrderId = payment?.order_id || event.payload?.order?.entity?.id;
-            if (payment?.id && razorpayOrderId) {
-                const order = await Order.findOne({ razorpayOrderId });
-                const problem = order && paymentProblem(order, payment);
-                if (problem) console.error(`Webhook: order ${order._id}, payment ${payment.id} ${problem}`);
-                if (order && !problem) {
-                    const result = await confirmOnlinePayment(order, payment.id);
-                    if (result.outcome === "paid") announcePaid(result.order);
-                }
-            }
-        }
-        // Always answer 200 for a correctly signed event, or Razorpay keeps retrying
+        // Remembered only after it was handled, so a failed delivery is processed again
+        await WebhookEvent.updateOne({ _id: eventKey }, { $setOnInsert: { event: String(event.event) } }, { upsert: true });
         res.status(200).json({ received: true });
     } catch (error) {
-        console.error("Razorpay webhook error:", error);
-        res.status(500).json({ message: "Webhook error" });
+        console.error("Razorpay webhook error:", error?.error?.description || error.message);
+        res.status(503).json({ message: "Webhook error" }); // Razorpay retries
     }
 };
 

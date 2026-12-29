@@ -1,3 +1,4 @@
+const { MAX_QUANTITY_PER_ITEM, MAX_ITEMS_PER_ORDER } = require("../config/limits");
 const mongoose = require("mongoose");
 const { normalizePhone } = require("../utils/phone");
 
@@ -69,21 +70,34 @@ const setsServerFields = (b) =>
   [b, ...(Array.isArray(b.orderItems) ? b.orderItems : [])].some((o) => o && typeof o === "object" && SERVER_ONLY.some((k) => Object.hasOwn(o, k)));
 const PRICING_REFUSED = "Prices and totals are set by the store and cannot be sent with an order.";
 
+// A quantity must be a JSON whole number: "2", true, [2] and 1.5 are all refused, never converted.
+// The limit applies per product, so splitting it over several lines does not get round it.
+const readItems = (list) => {
+  const totals = new Map();
+  const orderItems = [];
+  for (const item of list) {
+    const raw = item?.productId?._id ?? item?.productId;
+    const quantity = item?.quantity;
+    if (!isStr(raw) || !/^[a-f\d]{24}$/i.test(raw) || !Number.isInteger(quantity) || quantity < 1) {
+      return { error: "Invalid order item" };
+    }
+    const id = raw.toLowerCase();
+    const total = (totals.get(id) || 0) + quantity;
+    if (total > MAX_QUANTITY_PER_ITEM) return { error: `You can order at most ${MAX_QUANTITY_PER_ITEM} of one product` };
+    totals.set(id, total);
+    orderItems.push({ productId: id, quantity });
+  }
+  return { orderItems };
+};
+
 const order = (req, res, next) => {
   const b = req.body || {};
   if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
-  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
-    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
+  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > MAX_ITEMS_PER_ORDER) {
+    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : `Order must contain between 1 and ${MAX_ITEMS_PER_ORDER} items`);
   }
-  const orderItems = [];
-  for (const item of b.orderItems) {
-    const id = String(item?.productId?._id || item?.productId || "");
-    const quantity = Number(item?.quantity);
-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-      return fail(res, "Invalid order item");
-    }
-    orderItems.push({ productId: id, quantity });
-  }
+  const { orderItems, error } = readItems(b.orderItems);
+  if (error) return fail(res, error);
 
   const a = b.address;
   if (!a || typeof a !== "object" || Array.isArray(a)) return fail(res, "Shipping address is required");
@@ -125,18 +139,11 @@ const order = (req, res, next) => {
 const quote = (req, res, next) => {
   const b = req.body || {};
   if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
-  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
-    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
+  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > MAX_ITEMS_PER_ORDER) {
+    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : `Order must contain between 1 and ${MAX_ITEMS_PER_ORDER} items`);
   }
-  const orderItems = [];
-  for (const item of b.orderItems) {
-    const id = String(item?.productId?._id || item?.productId || "");
-    const quantity = Number(item?.quantity);
-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-      return fail(res, "Invalid order item");
-    }
-    orderItems.push({ productId: id, quantity });
-  }
+  const { orderItems, error } = readItems(b.orderItems);
+  if (error) return fail(res, error);
   req.body = { orderItems, studentBypass: b.studentBypass === true };
   next();
 };

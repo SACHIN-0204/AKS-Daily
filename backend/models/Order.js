@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { MAX_QUANTITY_PER_ITEM } = require("../config/limits");
 
 // Fulfilment status: what the store is doing with the order
 const ORDER_STATUSES = ["pending", "confirmed", "packed", "shipped", "delivered", "cancelled"];
@@ -21,8 +22,8 @@ const orderSchema = new mongoose.Schema(
         orderItems: [
             {
                 productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
-                quantity: { type: Number, required: true, default: 1 },
-                price: { type: Number, required: true },
+                quantity: { type: Number, required: true, min: 1, max: MAX_QUANTITY_PER_ITEM, validate: Number.isInteger },
+                price: { type: Number, required: true, min: 0 },
             },
         ],
 
@@ -63,10 +64,13 @@ const orderSchema = new mongoose.Schema(
         ],
 
         // Razorpay bookkeeping. razorpayOrderId is how a payment is tied back to this order.
-        razorpayOrderId: { type: String, default: null, index: true },
+        razorpayOrderId: { type: String, default: null },
         razorpayPaymentId: { type: String, default: null },
         razorpayRefundId: { type: String, default: null },
         paidAt: { type: Date },
+        // Set from the Idempotency-Key header (utils/idempotency.js)
+        idempotencyKey: { type: String, select: false },
+        requestHash: { type: String, select: false },
         // An unpaid online order releases its reserved stock after this moment
         expiresAt: { type: Date },
 
@@ -86,6 +90,11 @@ orderSchema.virtual("timestamp").get(function () {
     return this.createdAt;
 });
 
+// One Razorpay order and one payment can belong to only one of our orders
+const text = { $type: "string" };
+orderSchema.index({ razorpayOrderId: 1 }, { unique: true, name: "unique_razorpay_order", partialFilterExpression: { razorpayOrderId: text } });
+orderSchema.index({ razorpayPaymentId: 1 }, { unique: true, name: "unique_razorpay_payment", partialFilterExpression: { razorpayPaymentId: text } });
+orderSchema.index({ user: 1, idempotencyKey: 1 }, { unique: true, name: "unique_checkout", partialFilterExpression: { idempotencyKey: text } });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ paymentMethod: 1, paymentStatus: 1, status: 1, expiresAt: 1 }); // abandoned-payment sweep
 

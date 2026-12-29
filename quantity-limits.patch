@@ -1,0 +1,617 @@
+diff --git a/backend/config/limits.js b/backend/config/limits.js
+new file mode 100644
+index 0000000..6b8f761
+--- /dev/null
++++ b/backend/config/limits.js
+@@ -0,0 +1,7 @@
++// Quantity and stock limits, used by request validation, the models and the database constraints.
++// After changing one, run `npm run db:constraints` again. Mirrored in frontend/src/redux/cartSlice.js.
++module.exports = {
++    MAX_QUANTITY_PER_ITEM: 99, // of one product in one order
++    MAX_ITEMS_PER_ORDER: 50,   // different lines in one order
++    MAX_STOCK: 1000000,
++};
+diff --git a/backend/controllers/orderController.js b/backend/controllers/orderController.js
+index 7971c4d..7e7f2da 100644
+--- a/backend/controllers/orderController.js
++++ b/backend/controllers/orderController.js
+@@ -5,6 +5,7 @@ const Product = require("../models/Product");
+ const User = require("../models/User");
+ const Counter = require("../models/Counter");
+ const settings = require("../config/settings");
++const { MAX_QUANTITY_PER_ITEM } = require("../config/limits");
+ const { calculateTotals, sumLines } = require("../utils/pricing");
+ const { verifiedStudentEmail } = require("../utils/student");
+ const {
+@@ -353,6 +354,10 @@ const updateOrderStatus = async (req, res) => {
+ // @route   PUT /api/orders/:id/refunded        body: { refundId? }
+ const markRefunded = async (req, res) => {
+     try {
++        // Refunds are always for the whole order: refuse an amount or quantity rather than ignore it
++        if (Object.keys(req.body || {}).some((key) => key !== "refundId")) {
++            return res.status(400).json({ message: "Only a refund reference can be recorded. Partial refunds are not supported." });
++        }
+         const refundId = typeof req.body?.refundId === "string" ? req.body.refundId.trim().slice(0, 60) : "";
+         const order = await Order.findOneAndUpdate(
+             { _id: req.params.id, paymentStatus: "refund_pending" },
+@@ -384,11 +389,11 @@ const reorder = async (req, res) => {
+ 
+             if (!product || product.isActive === false) {
+                 skipped.push({ ...base, reason: "no longer available", available: 0 });
+-            } else if (product.stock <= 0) {
++            } else if (product.stock < 1) {
+                 skipped.push({ ...base, reason: "no longer available", available: 0 });
+             } else {
+-                const quantity = Math.min(line.quantity, product.stock);
+-                if (quantity < line.quantity) skipped.push({ ...base, reason: `only ${product.stock} left`, available: product.stock });
++                const quantity = Math.min(line.quantity, Math.floor(product.stock), MAX_QUANTITY_PER_ITEM);
++                if (product.stock < line.quantity) skipped.push({ ...base, reason: `only ${product.stock} left`, available: product.stock });
+                 items.push({ ...product.toObject(), quantity });
+             }
+         }
+diff --git a/backend/controllers/productController.js b/backend/controllers/productController.js
+index 9cbb1e8..f596d20 100644
+--- a/backend/controllers/productController.js
++++ b/backend/controllers/productController.js
+@@ -1,3 +1,4 @@
++const { MAX_STOCK } = require("../config/limits");
+ const mongoose = require("mongoose");
+ const Product = require("../models/Product.js");
+ const cloudinary = require("../config/cloudinary.js");
+@@ -150,11 +151,30 @@ const getProductById = async (req, res) => {
+ };
+ 
+ // @desc    Create a new product
++// Form fields arrive as text. Check the text itself, so "1e3", "0x10" or " " are not converted.
++const numberError = (body) => {
++  const given = (key) => body?.[key] !== undefined && body[key] !== "";
++  const text = (key) => String(body[key]).trim();
++  if (["stock", "expectedStock"].some((k) => given(k) && !(/^\d+$/.test(text(k)) && Number(text(k)) <= MAX_STOCK))) {
++    return `Stock must be a whole number from 0 to ${MAX_STOCK}`;
++  }
++  if (["price", "mrp"].some((k) => given(k) && !/^\d+(\.\d{1,2})?$/.test(text(k)))) {
++    return "Prices must be plain numbers with at most 2 decimals";
++  }
++  return null;
++};
++const STOCK_CHANGED = "Stock changed while you were editing. Reload the product and try again.";
++
+ const createProduct = async (req, res) => {
+   try {
+     if (!req.file) {
+       return res.status(400).json({ message: "Product image is required" });
+     }
++    const invalid = numberError(req.body);
++    if (invalid) {
++      await removeImage(req.file.filename);
++      return res.status(400).json({ message: invalid });
++    }
+     const product = await Product.create({
+       ...pickFields(req.body),
+       imageUrl: req.file.path,
+@@ -178,7 +198,18 @@ const updateProduct = async (req, res) => {
+     }
+ 
+     const oldPublicId = product.imagePublicId;
++
++    const invalid = numberError(req.body);
++    // expectedStock is what the admin's screen showed. Orders placed since then must not be undone.
++    const stale = !invalid && req.body?.expectedStock !== undefined && Number(req.body.expectedStock) !== product.stock;
++    if (invalid || stale) {
++      if (req.file) await removeImage(req.file.filename);
++      return res.status(invalid ? 400 : 409).json({ message: invalid || STOCK_CHANGED });
++    }
++
++    const stockBefore = product.stock;
+     Object.assign(product, pickFields(req.body));
++    if (product.isModified("stock")) product.$where = { stock: stockBefore }; // an order may land right now
+ 
+     if (req.file) {
+       product.imageUrl = req.file.path;
+@@ -190,6 +221,7 @@ const updateProduct = async (req, res) => {
+     res.json(product);
+   } catch (err) {
+     if (req.file) await removeImage(req.file.filename);
++    if (err.name === "DocumentNotFoundError") return res.status(409).json({ message: STOCK_CHANGED });
+     const status = err.name === "ValidationError" ? 400 : 500;
+     res.status(status).json({ message: err.message });
+   }
+diff --git a/backend/middleware/validate.js b/backend/middleware/validate.js
+index ca0d439..c0beff2 100644
+--- a/backend/middleware/validate.js
++++ b/backend/middleware/validate.js
+@@ -1,3 +1,4 @@
++const { MAX_QUANTITY_PER_ITEM, MAX_ITEMS_PER_ORDER } = require("../config/limits");
+ const mongoose = require("mongoose");
+ const { normalizePhone } = require("../utils/phone");
+ 
+@@ -69,21 +70,34 @@ const setsServerFields = (b) =>
+   [b, ...(Array.isArray(b.orderItems) ? b.orderItems : [])].some((o) => o && typeof o === "object" && SERVER_ONLY.some((k) => Object.hasOwn(o, k)));
+ const PRICING_REFUSED = "Prices and totals are set by the store and cannot be sent with an order.";
+ 
+-const order = (req, res, next) => {
+-  const b = req.body || {};
+-  if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
+-  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
+-    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
+-  }
++// A quantity must be a JSON whole number: "2", true, [2] and 1.5 are all refused, never converted.
++// The limit applies per product, so splitting it over several lines does not get round it.
++const readItems = (list) => {
++  const totals = new Map();
+   const orderItems = [];
+-  for (const item of b.orderItems) {
+-    const id = String(item?.productId?._id || item?.productId || "");
+-    const quantity = Number(item?.quantity);
+-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+-      return fail(res, "Invalid order item");
++  for (const item of list) {
++    const raw = item?.productId?._id ?? item?.productId;
++    const quantity = item?.quantity;
++    if (!isStr(raw) || !/^[a-f\d]{24}$/i.test(raw) || !Number.isInteger(quantity) || quantity < 1) {
++      return { error: "Invalid order item" };
+     }
++    const id = raw.toLowerCase();
++    const total = (totals.get(id) || 0) + quantity;
++    if (total > MAX_QUANTITY_PER_ITEM) return { error: `You can order at most ${MAX_QUANTITY_PER_ITEM} of one product` };
++    totals.set(id, total);
+     orderItems.push({ productId: id, quantity });
+   }
++  return { orderItems };
++};
++
++const order = (req, res, next) => {
++  const b = req.body || {};
++  if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
++  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > MAX_ITEMS_PER_ORDER) {
++    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : `Order must contain between 1 and ${MAX_ITEMS_PER_ORDER} items`);
++  }
++  const { orderItems, error } = readItems(b.orderItems);
++  if (error) return fail(res, error);
+ 
+   const a = b.address;
+   if (!a || typeof a !== "object" || Array.isArray(a)) return fail(res, "Shipping address is required");
+@@ -125,18 +139,11 @@ const order = (req, res, next) => {
+ const quote = (req, res, next) => {
+   const b = req.body || {};
+   if (setsServerFields(b)) return fail(res, PRICING_REFUSED);
+-  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > 50) {
+-    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : "Order must contain between 1 and 50 items");
+-  }
+-  const orderItems = [];
+-  for (const item of b.orderItems) {
+-    const id = String(item?.productId?._id || item?.productId || "");
+-    const quantity = Number(item?.quantity);
+-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+-      return fail(res, "Invalid order item");
+-    }
+-    orderItems.push({ productId: id, quantity });
++  if (!Array.isArray(b.orderItems) || b.orderItems.length < 1 || b.orderItems.length > MAX_ITEMS_PER_ORDER) {
++    return fail(res, Array.isArray(b.orderItems) && b.orderItems.length === 0 ? "Your cart is empty" : `Order must contain between 1 and ${MAX_ITEMS_PER_ORDER} items`);
+   }
++  const { orderItems, error } = readItems(b.orderItems);
++  if (error) return fail(res, error);
+   req.body = { orderItems, studentBypass: b.studentBypass === true };
+   next();
+ };
+diff --git a/backend/models/Order.js b/backend/models/Order.js
+index d8546eb..df679f1 100644
+--- a/backend/models/Order.js
++++ b/backend/models/Order.js
+@@ -1,4 +1,5 @@
+ const mongoose = require("mongoose");
++const { MAX_QUANTITY_PER_ITEM } = require("../config/limits");
+ 
+ // Fulfilment status: what the store is doing with the order
+ const ORDER_STATUSES = ["pending", "confirmed", "packed", "shipped", "delivered", "cancelled"];
+@@ -21,8 +22,8 @@ const orderSchema = new mongoose.Schema(
+         orderItems: [
+             {
+                 productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
+-                quantity: { type: Number, required: true, default: 1 },
+-                price: { type: Number, required: true },
++                quantity: { type: Number, required: true, min: 1, max: MAX_QUANTITY_PER_ITEM, validate: Number.isInteger },
++                price: { type: Number, required: true, min: 0 },
+             },
+         ],
+ 
+diff --git a/backend/models/Product.js b/backend/models/Product.js
+index f117b0f..a054cbf 100644
+--- a/backend/models/Product.js
++++ b/backend/models/Product.js
+@@ -1,11 +1,12 @@
+ const mongoose = require("mongoose");
++const { MAX_STOCK } = require("../config/limits");
+ 
+ // At most 2 decimals and a sane ceiling: rejects Infinity, typos and fractions of a paisa
+ const money = {
+   validator: (v) => v == null || (Number.isFinite(v) && v <= 1000000 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6),
+   message: "{PATH} must be an amount up to 1000000 with at most 2 decimals",
+ };
+-const count = { validator: (v) => Number.isInteger(v) && v <= 1000000, message: "{PATH} must be a whole number" };
++const count = { validator: (v) => Number.isInteger(v) && v <= MAX_STOCK, message: "{PATH} must be a whole number" };
+ 
+ const productSchema = new mongoose.Schema(
+   {
+diff --git a/backend/package.json b/backend/package.json
+index 86571f5..86d737f 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -14,7 +14,8 @@
+     "dev": "nodemon index.js",
+     "seed": "node seed.js",
+     "test": "node --test test/phase1.test.js test/slots.test.js test/hardening.test.js test/access-control.test.js test/secrets.test.js",
+-    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js test/isolation.integration.test.js test/pricing.integration.test.js",
++    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js test/isolation.integration.test.js test/pricing.integration.test.js test/quantity.integration.test.js",
++    "db:constraints": "node scripts/db-constraints.js",
+     "test:http": "node --test test/http.test.js",
+     "check-env": "node scripts/check-env.js",
+     "migrate:phase2": "node scripts/migrate-phase2.js",
+diff --git a/backend/scripts/db-constraints.js b/backend/scripts/db-constraints.js
+new file mode 100644
+index 0000000..af43f16
+--- /dev/null
++++ b/backend/scripts/db-constraints.js
+@@ -0,0 +1,17 @@
++// Adds the database rules. Safe to run again. Needs a database user allowed to run collMod
++// (on MongoDB Atlas: the dbAdmin role).   npm run db:constraints
++require("dotenv").config({ path: require("path").join(__dirname, "../.env") });
++const mongoose = require("mongoose");
++const { applyConstraints } = require("../utils/dbConstraints");
++
++(async () => {
++    await mongoose.connect(process.env.MONGO_URI);
++    const invalid = await applyConstraints(mongoose.connection.db);
++    for (const [name, count] of Object.entries(invalid)) {
++        console.log(`${name}: rules applied${count ? `; ${count} existing document(s) break them, please review` : ""}`);
++    }
++    await mongoose.disconnect();
++})().catch((error) => {
++    console.error("Could not apply database rules:", error.message);
++    process.exit(1);
++});
+diff --git a/backend/test/quantity.integration.test.js b/backend/test/quantity.integration.test.js
+new file mode 100644
+index 0000000..f893a7d
+--- /dev/null
++++ b/backend/test/quantity.integration.test.js
+@@ -0,0 +1,154 @@
++// Boundary values for quantities and stock, at the API and in the database itself.
++//   TEST_MONGO_URI=mongodb://127.0.0.1:27017/apna-basket-test npm run test:integration
++// It DELETES data in that database, so never point it at real data.
++if (!process.env.TEST_MONGO_URI) {
++    console.log("Skipping integration tests: set TEST_MONGO_URI to run them.");
++    process.exit(0);
++}
++if (!/test/i.test(process.env.TEST_MONGO_URI)) {
++    console.error("TEST_MONGO_URI must contain the word 'test' (safety check).");
++    process.exit(1);
++}
++Object.assign(process.env, {
++    NODE_ENV: "test", JWT_SECRET: "quantity-test-jwt-secret-quantity-test-12", DISABLE_RATE_LIMIT: "true",
++    DELIVERY_SLOTS: "off", SERVICE_PINCODES: "",
++});
++
++const test = require("node:test");
++const assert = require("node:assert/strict");
++const jwt = require("jsonwebtoken");
++const mongoose = require("mongoose");
++const app = require("../index");
++const User = require("../models/User");
++const Product = require("../models/Product");
++const Order = require("../models/Order");
++const { applyConstraints } = require("../utils/dbConstraints");
++
++let server, base, buyer, admin, product;
++const address = { fullName: "Riya", street: "12 MG Road", city: "Indore", state: "MP", zipCode: "452001" };
++const call = async (method, path, { as, body } = {}) => {
++    const res = await fetch(`${base}/api${path}`, {
++        method,
++        headers: { "Content-Type": "application/json", ...(as ? { Authorization: `Bearer ${jwt.sign({ id: as._id }, process.env.JWT_SECRET)}` } : {}) },
++        body: body ? JSON.stringify(body) : undefined,
++    });
++    return { status: res.status, data: await res.json().catch(() => ({})) };
++};
++const line = (quantity) => ({ productId: String(product._id), quantity });
++const place = (orderItems) => call("POST", "/orders", { as: buyer, body: { orderItems, address, contactPhone: "9876543210" } });
++const quote = (orderItems) => call("POST", "/orders/quote", { body: { orderItems } });
++const stock = async () => (await Product.findById(product._id)).stock;
++const newProduct = (extra = {}) => Product.create({ name: "Atta", description: "Flour", category: "Staples", price: 10, stock: 500, imageUrl: "x", ...extra });
++
++test.before(async () => {
++    await mongoose.connect(process.env.TEST_MONGO_URI);
++    await mongoose.connection.dropDatabase();
++    await applyConstraints(mongoose.connection.db);
++    server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
++    base = `http://127.0.0.1:${server.address().port}`;
++    buyer = await User.create({ username: "B", email: "b@shop.in", verified: true });
++    admin = await User.create({ username: "A", email: "a@shop.in", verified: true, role: "admin" });
++});
++test.beforeEach(async () => {
++    await Order.deleteMany({});
++    await Product.deleteMany({});
++    product = await newProduct();
++});
++test.after(async () => {
++    await mongoose.connection.dropDatabase();
++    await mongoose.disconnect();
++    server.close();
++});
++
++test("anything but a whole number from 1 to 99 is refused by quote and order", async () => {
++    for (const quantity of [0, -1, 100, 1.5, 0.999, 1e308, "2", "", true, false, null, [2], {}, undefined]) {
++        for (const res of [await quote([line(quantity)]), await place([line(quantity)])]) {
++            assert.equal(res.status, 400, JSON.stringify(quantity));
++        }
++    }
++    assert.equal(await Order.countDocuments(), 0);
++    assert.equal(await stock(), 500);
++});
++
++test("1 and 99 are accepted", async () => {
++    for (const quantity of [1, 99]) assert.equal((await place([line(quantity)])).status, 201, String(quantity));
++    assert.equal(await stock(), 400);
++});
++
++test("repeating a product cannot get past the limit, whatever the letter case of its id", async () => {
++    const upper = { productId: String(product._id).toUpperCase(), quantity: 50 };
++    assert.equal((await place([line(50), line(50)])).status, 400);
++    assert.equal((await place([line(50), upper])).status, 400);
++    const ok = await place([line(50), { ...upper, quantity: 49 }]);
++    assert.equal(ok.status, 201);
++    assert.deepEqual(ok.data.order.orderItems.map((i) => i.quantity), [99]);
++});
++
++test("an order holds 1 to 50 lines", async () => {
++    const many = await Promise.all(Array.from({ length: 51 }, () => newProduct()));
++    const lines = many.map((p) => ({ productId: String(p._id), quantity: 1 }));
++    assert.equal((await place([])).status, 400);
++    assert.equal((await place(lines)).status, 400);
++    assert.equal((await place(lines.slice(0, 50))).status, 201);
++});
++
++test("exactly the remaining stock can be bought, one more cannot", async () => {
++    await Product.updateOne({ _id: product._id }, { stock: 5 });
++    assert.equal((await place([line(6)])).status, 409);
++    assert.equal((await place([line(5)])).status, 201);
++    assert.equal(await stock(), 0);
++    assert.equal((await place([line(1)])).status, 409);
++});
++
++test("cancelling returns the stock exactly once, even when requested many times together", async () => {
++    const id = (await place([line(10)])).data.order._id;
++    await Promise.all(Array.from({ length: 8 }, () => call("POST", `/orders/${id}/cancel`, { as: buyer })));
++    assert.equal(await stock(), 500);
++});
++
++test("reorder never offers more than the limit", async () => {
++    const id = (await place([line(99)])).data.order._id;
++    await Order.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { "orderItems.0.quantity": 150 } }, { bypassDocumentValidation: true });
++    const res = await call("POST", `/orders/${id}/reorder`, { as: buyer });
++    assert.equal(res.data.items[0].quantity, 99);
++});
++
++test("a refund record takes no amount or quantity", async () => {
++    const id = (await place([line(1)])).data.order._id;
++    await Order.updateOne({ _id: id }, { paymentStatus: "refund_pending" });
++    for (const body of [{ amount: 1 }, { quantity: -1 }, { refundId: "r", amount: 1e9 }]) {
++        assert.equal((await call("PUT", `/orders/${id}/refunded`, { as: admin, body })).status, 400);
++    }
++    assert.equal((await call("PUT", `/orders/${id}/refunded`, { as: admin })).status, 200);
++    assert.equal((await call("PUT", `/orders/${id}/refunded`, { as: admin })).status, 400); // only once
++});
++
++test("admin stock must be a plain whole number from 0 to 1000000", async () => {
++    const put = (body) => call("PUT", `/products/${product._id}`, { as: admin, body });
++    for (const value of ["-1", "1.5", "1e3", "0x10", " ", "abc", "1000001", -1, 2.5]) {
++        assert.equal((await put({ stock: value })).status, 400, JSON.stringify(value));
++    }
++    for (const value of ["0", "1000000"]) assert.equal((await put({ stock: value })).status, 200, value);
++});
++
++test("saving an out-of-date stock figure does not undo a sale", async () => {
++    await place([line(3)]); // the admin's screen still shows 500
++    const put = (body) => call("PUT", `/products/${product._id}`, { as: admin, body });
++    assert.equal((await put({ stock: "600", expectedStock: "500" })).status, 409);
++    assert.equal(await stock(), 497);
++    assert.equal((await put({ stock: "600", expectedStock: "497" })).status, 200);
++});
++
++test("the database itself rejects impossible stock and quantities", async () => {
++    const products = mongoose.connection.db.collection("products");
++    for (const change of [{ $inc: { stock: -501 } }, { $set: { stock: 1.5 } }, { $set: { stock: "5" } }, { $set: { price: -1 } }]) {
++        await assert.rejects(products.updateOne({ _id: product._id }, change), /validation/i, JSON.stringify(change));
++    }
++    const orders = mongoose.connection.db.collection("orders");
++    const item = (quantity) => ({ productId: product._id, quantity, price: 10 });
++    for (const orderItems of [[item(0)], [item(-1)], [item(1.5)], [item(100)], [item("1")], [], Array(51).fill(item(1))]) {
++        await assert.rejects(orders.insertOne({ orderItems, totalPrice: 10 }), /validation/i);
++    }
++    await orders.insertOne({ orderItems: [item(1)], totalPrice: 10 });
++    await orders.insertOne({ orderItems: [item(99)], totalPrice: 990 });
++});
+diff --git a/backend/utils/dbConstraints.js b/backend/utils/dbConstraints.js
+new file mode 100644
+index 0000000..6a0645c
+--- /dev/null
++++ b/backend/utils/dbConstraints.js
+@@ -0,0 +1,37 @@
++// Rules MongoDB itself enforces, so that not even a script or a bug can store impossible numbers.
++const { MAX_QUANTITY_PER_ITEM, MAX_ITEMS_PER_ORDER } = require("../config/limits");
++
++const number = ["int", "long", "double", "decimal"];
++const whole = (minimum, maximum) => ({ bsonType: number, minimum, multipleOf: 1, ...(maximum ? { maximum } : {}) });
++const amount = { bsonType: number, minimum: 0 };
++
++const SCHEMAS = {
++    // No stock ceiling here: returning a cancelled order's stock must never fail
++    products: { required: ["price", "stock"], properties: { price: amount, stock: whole(0) } },
++    orders: {
++        required: ["orderItems", "totalPrice"],
++        properties: {
++            totalPrice: amount,
++            orderItems: {
++                bsonType: "array", minItems: 1, maxItems: MAX_ITEMS_PER_ORDER,
++                items: { bsonType: "object", required: ["productId", "quantity", "price"], properties: { quantity: whole(1, MAX_QUANTITY_PER_ITEM), price: amount } },
++            },
++        },
++    },
++};
++
++// "moderate": every new document is checked, and old documents that already break a rule can still
++// be updated (for example, cancelled). Returns how many such old documents exist per collection.
++const applyConstraints = async (db) => {
++    const existing = new Set((await db.listCollections().toArray()).map((c) => c.name));
++    const invalid = {};
++    for (const [name, schema] of Object.entries(SCHEMAS)) {
++        const validator = { $jsonSchema: { bsonType: "object", ...schema } };
++        if (!existing.has(name)) await db.createCollection(name);
++        await db.command({ collMod: name, validator, validationLevel: "moderate", validationAction: "error" });
++        invalid[name] = await db.collection(name).countDocuments({ $nor: [validator] });
++    }
++    return invalid;
++};
++
++module.exports = { applyConstraints };
+diff --git a/deploy/deploy.sh b/deploy/deploy.sh
+index 604f666..19e9ffa 100644
+--- a/deploy/deploy.sh
++++ b/deploy/deploy.sh
+@@ -17,6 +17,9 @@ echo "==> Checking the environment"
+ echo "==> Building the website"
+ (cd frontend && npm ci && npm run build)
+ 
++echo "==> Database rules for stock and quantities"
++(cd backend && npm run db:constraints) || echo "!! Database rules not applied (see message above). The app still validates every request."
++
+ echo "==> Installing proxy settings"
+ sudo cp deploy/aks-proxy.conf /etc/nginx/aks-proxy.conf && sudo nginx -t && sudo systemctl reload nginx
+ 
+diff --git a/frontend/src/__tests__/cartQuantity.test.js b/frontend/src/__tests__/cartQuantity.test.js
+new file mode 100644
+index 0000000..ae418e4
+--- /dev/null
++++ b/frontend/src/__tests__/cartQuantity.test.js
+@@ -0,0 +1,14 @@
++import reducer, { addItem, addToCart, MAX_QTY } from '../redux/cartSlice';
++
++const item = { _id: 'a', price: 10, stock: 500 };
++const quantityAfter = (action, start = []) => reducer({ cartItems: start }, action).cartItems[0].quantity;
++
++test('cart quantities stay whole numbers from 1 to the limit', () => {
++  const cases = [[0, 1], [-5, 1], [1.9, 1], ['abc', 1], [99, 99], [100, MAX_QTY], [1e9, MAX_QTY]];
++  cases.forEach(([given, expected]) => expect(quantityAfter(addToCart({ ...item, quantity: given }))).toBe(expected));
++});
++
++test('adding repeatedly stops at the limit or the stock, whichever is lower', () => {
++  expect(quantityAfter(addItem({ ...item, quantity: 5 }), [{ ...item, quantity: 97 }])).toBe(99);
++  expect(quantityAfter(addItem({ ...item, stock: 3, quantity: '2' }), [{ ...item, quantity: 2 }])).toBe(3);
++});
+diff --git a/frontend/src/admin/EditProduct.jsx b/frontend/src/admin/EditProduct.jsx
+index d73a764..fcf6bb4 100644
+--- a/frontend/src/admin/EditProduct.jsx
++++ b/frontend/src/admin/EditProduct.jsx
+@@ -1,4 +1,4 @@
+-import React, { useEffect, useState, useContext } from 'react';
++import React, { useEffect, useState, useContext, useRef } from 'react';
+ import { AuthContext } from '../context/AuthContext';
+ import { useNavigate, useParams } from 'react-router-dom';
+ import {
+@@ -37,6 +37,8 @@ const EditProduct = () => {
+     if (!user || user.role !== 'admin') navigate('/');
+   }, [user, navigate]);
+ 
++  const loadedStock = useRef('');
++
+   // Load the existing product
+   useEffect(() => {
+     const loadProduct = async () => {
+@@ -57,6 +59,7 @@ const EditProduct = () => {
+           stock: p.stock ?? '',
+           isActive: p.isActive !== false,
+         });
++        loadedStock.current = String(p.stock ?? '');
+         setCurrentImage(p.imageUrl || '');
+       } catch (err) {
+         console.error(err);
+@@ -103,8 +106,11 @@ const EditProduct = () => {
+     setSaving(true);
+     const data = new FormData();
+     Object.entries(formData).forEach(([key, value]) => {
++      // Stock is sent only when the admin changed it, so saving a name never undoes recent sales
++      if (key === 'stock' && String(value) === loadedStock.current) return;
+       data.append(key, typeof value === 'string' ? value.trim() : value);
+     });
++    if (data.has('stock')) data.append('expectedStock', loadedStock.current);
+     if (image) data.append('image', image); // only send if the admin picked a new one
+ 
+     try {
+diff --git a/frontend/src/pages/Cart.jsx b/frontend/src/pages/Cart.jsx
+index 406eea7..1fe9080 100644
+--- a/frontend/src/pages/Cart.jsx
++++ b/frontend/src/pages/Cart.jsx
+@@ -1,7 +1,7 @@
+ import React from "react";
+ import { useDispatch, useSelector } from "react-redux";
+ import { Link } from "react-router-dom";
+-import { addToCart, removeToCart } from "../redux/cartSlice";
++import { addToCart, removeToCart, MAX_QTY } from "../redux/cartSlice";
+ import { useCartStock } from "../hooks/useCartStock";
+ import { deliveryFeeFor, useStoreConfig } from "../hooks/useStoreConfig";
+ import { optimizeImage } from "../utils/image";
+@@ -80,7 +80,7 @@ const Cart = () => {
+                         <span>{quantity}</span>
+                         <button
+                           onClick={() => updateQuantity(item, quantity + 1)}
+-                          disabled={quantity >= stockOf(item._id)}
++                          disabled={quantity >= Math.min(stockOf(item._id) ?? MAX_QTY, MAX_QTY)}
+                         >
+                           +
+                         </button>
+diff --git a/frontend/src/redux/cartSlice.js b/frontend/src/redux/cartSlice.js
+index 6ccd057..95d5e22 100644
+--- a/frontend/src/redux/cartSlice.js
++++ b/frontend/src/redux/cartSlice.js
+@@ -1,9 +1,14 @@
+ import { createSlice } from "@reduxjs/toolkit";
+ 
++// Same limit as backend/config/limits.js (the server enforces it)
++export const MAX_QTY = 99;
++
+ const loadCart = () => {
+     try {
+         const saved = localStorage.getItem('cartItems');
+-        return saved ? JSON.parse(saved) : [];
++        const items = saved ? JSON.parse(saved) : [];
++        // Saved carts can be old or hand-edited
++        return Array.isArray(items) ? items.filter((i) => i && i._id).map((i) => ({ ...i, quantity: clampQty(i.quantity, Number(i.stock)) })) : [];
+     } catch {
+         return []; // corrupted storage should not crash the app
+     }
+@@ -14,7 +19,7 @@ const saveCart = (items) => localStorage.setItem('cartItems', JSON.stringify(ite
+ // Quantity must be a whole number, at least 1, and never above stock
+ const clampQty = (qty, stock) => {
+     const q = Math.max(1, Math.floor(Number(qty) || 1));
+-    return Number.isFinite(stock) ? Math.min(q, stock) : q;
++    return Math.min(q, MAX_QTY, Number.isFinite(stock) ? stock : MAX_QTY);
+ };
+ 
+ const initialState = {
+@@ -49,7 +54,7 @@ const cartSlice = createSlice({
+             const exist = state.cartItems.find((x) => x._id === product._id);
+ 
+             if (exist) {
+-                exist.quantity = clampQty(exist.quantity + quantity, stock);
++                exist.quantity = clampQty(exist.quantity + Number(quantity), stock);
+                 exist.stock = product.stock; // keep the stock and price snapshot fresh
+                 exist.price = product.price;
+             } else {
+@@ -75,7 +80,7 @@ const cartSlice = createSlice({
+                         price: p.price,
+                         mrp: p.mrp,
+                         stock: p.stock,
+-                        quantity: Math.min(item.quantity, p.stock),
++                        quantity: clampQty(item.quantity, p.stock),
+                     };
+                 })
+                 .filter(Boolean);

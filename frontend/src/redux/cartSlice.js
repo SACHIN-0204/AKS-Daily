@@ -1,9 +1,14 @@
 import { createSlice } from "@reduxjs/toolkit";
 
+// Same limit as backend/config/limits.js (the server enforces it)
+export const MAX_QTY = 99;
+
 const loadCart = () => {
     try {
         const saved = localStorage.getItem('cartItems');
-        return saved ? JSON.parse(saved) : [];
+        const items = saved ? JSON.parse(saved) : [];
+        // Saved carts can be old or hand-edited
+        return Array.isArray(items) ? items.filter((i) => i && i._id).map((i) => ({ ...i, quantity: clampQty(i.quantity, Number(i.stock)) })) : [];
     } catch {
         return []; // corrupted storage should not crash the app
     }
@@ -14,7 +19,7 @@ const saveCart = (items) => localStorage.setItem('cartItems', JSON.stringify(ite
 // Quantity must be a whole number, at least 1, and never above stock
 const clampQty = (qty, stock) => {
     const q = Math.max(1, Math.floor(Number(qty) || 1));
-    return Number.isFinite(stock) ? Math.min(q, stock) : q;
+    return Math.min(q, MAX_QTY, Number.isFinite(stock) ? stock : MAX_QTY);
 };
 
 const initialState = {
@@ -49,7 +54,7 @@ const cartSlice = createSlice({
             const exist = state.cartItems.find((x) => x._id === product._id);
 
             if (exist) {
-                exist.quantity = clampQty(exist.quantity + quantity, stock);
+                exist.quantity = clampQty(exist.quantity + Number(quantity), stock);
                 exist.stock = product.stock; // keep the stock and price snapshot fresh
                 exist.price = product.price;
             } else {
@@ -75,7 +80,7 @@ const cartSlice = createSlice({
                         price: p.price,
                         mrp: p.mrp,
                         stock: p.stock,
-                        quantity: Math.min(item.quantity, p.stock),
+                        quantity: clampQty(item.quantity, p.stock),
                     };
                 })
                 .filter(Boolean);

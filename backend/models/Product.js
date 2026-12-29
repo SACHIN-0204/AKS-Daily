@@ -1,11 +1,12 @@
 const mongoose = require("mongoose");
+const { MAX_STOCK } = require("../config/limits");
 
 // At most 2 decimals and a sane ceiling: rejects Infinity, typos and fractions of a paisa
 const money = {
   validator: (v) => v == null || (Number.isFinite(v) && v <= 1000000 && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6),
   message: "{PATH} must be an amount up to 1000000 with at most 2 decimals",
 };
-const count = { validator: (v) => Number.isInteger(v) && v <= 1000000, message: "{PATH} must be a whole number" };
+const count = { validator: (v) => Number.isInteger(v) && v <= MAX_STOCK, message: "{PATH} must be a whole number" };
 
 const productSchema = new mongoose.Schema(
   {

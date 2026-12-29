@@ -1,7 +1,7 @@
 import React from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
-import { addToCart, removeToCart } from "../redux/cartSlice";
+import { addToCart, removeToCart, MAX_QTY } from "../redux/cartSlice";
 import { useCartStock } from "../hooks/useCartStock";
 import { deliveryFeeFor, useStoreConfig } from "../hooks/useStoreConfig";
 import { optimizeImage } from "../utils/image";
@@ -80,7 +80,7 @@ const Cart = () => {
                         <span>{quantity}</span>
                         <button
                           onClick={() => updateQuantity(item, quantity + 1)}
-                          disabled={quantity >= stockOf(item._id)}
+                          disabled={quantity >= Math.min(stockOf(item._id) ?? MAX_QTY, MAX_QTY)}
                         >
                           +
                         </button>

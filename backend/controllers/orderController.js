@@ -5,6 +5,8 @@ const Product = require("../models/Product");
 const User = require("../models/User");
 const Counter = require("../models/Counter");
 const settings = require("../config/settings");
+const { readKey } = require("../utils/idempotency");
+const { MAX_QUANTITY_PER_ITEM } = require("../config/limits");
 const { calculateTotals, sumLines } = require("../utils/pricing");
 const { verifiedStudentEmail } = require("../utils/student");
 const {
@@ -12,6 +14,7 @@ const {
     historyEntry, restoreStock, cancelOrder,
 } = require("../utils/orderService");
 const { isServiceable, slotsEnabled, resolveSlot } = require("../utils/deliverySlots");
+const { getRazorpay } = require("../utils/razorpay");
 const { sendOrderEmailById } = require("../utils/orderEmail");
 const { notifyOrderSms } = require("../utils/notify");
 
@@ -75,6 +78,21 @@ const rememberCustomer = async (userId, address, phone) => {
     }
 };
 
+// Answers a repeated request with the order it already created. Returns false if there is none.
+const replay = async (req, res, { key, hash }) => {
+    if (!key) return false;
+    const earlier = await Order.findOne({ user: req.user._id, idempotencyKey: key }).select("+requestHash");
+    if (!earlier) return false;
+    if (earlier.requestHash !== hash) {
+        res.status(409).json({ message: "This checkout was already used for a different order. Please refresh and try again." });
+    } else {
+        const order = earlier.toObject();
+        delete order.requestHash;
+        res.status(200).json({ message: "Order already created", order });
+    }
+    return true;
+};
+
 // @desc    Create a new order
 // @route   POST /api/orders
 // @access  Private
@@ -85,8 +103,11 @@ const rememberCustomer = async (userId, address, phone) => {
 const createOrder = async (req, res) => {
     const reserved = [];
     let orderSaved = false;
+    const idempotency = readKey(req);
 
     try {
+        if (idempotency.error) return res.status(400).json({ message: idempotency.error });
+        if (await replay(req, res, idempotency)) return;
         const { orderItems, address, contactPhone, deliverySlot, paymentMethod, studentBypass, expectedTotal } = req.body;
 
         // Only deliver inside our service area (SERVICE_PINCODES in config/settings.js)
@@ -159,6 +180,7 @@ const createOrder = async (req, res) => {
             contactPhone,
             ...(slot ? { deliverySlot: slot } : {}),
             paymentMethod,
+            ...(idempotency.key ? { idempotencyKey: idempotency.key, requestHash: idempotency.hash } : {}),
             paymentStatus: online ? "payment_pending" : "cod_pending",
             status: "pending",
             expiresAt: online ? new Date(Date.now() + settings.PAYMENT_HOLD_MINUTES * 60 * 1000) : undefined,
@@ -175,11 +197,16 @@ const createOrder = async (req, res) => {
             notifyOrderSms(order, "order-confirmed");
         }
 
-        res.status(201).json({ message: "Order created successfully", order });
+        const saved = order.toObject();
+        delete saved.idempotencyKey;
+        delete saved.requestHash;
+        res.status(201).json({ message: "Order created successfully", order: saved });
     } catch (error) {
         if (!orderSaved && reserved.length) {
             await restoreStock(reserved).catch((e) => console.error("Stock rollback failed:", e));
         }
+        // The same request arrived twice at once and the other copy saved first
+        if (error.code === 11000 && !orderSaved && (await replay(req, res, idempotency).catch(() => false))) return;
         console.error("Create order failed:", error);
         res.status(error.status || 500).json({ message: error.status ? error.message : "Something went wrong. Please try again." });
     }
@@ -321,8 +348,8 @@ const updateOrderStatus = async (req, res) => {
             return res.status(400).json({ message: `An order cannot move back from ${existing.status} to ${status}` });
         }
         // Don't send out goods that haven't been paid for
-        if (existing.paymentMethod === "Razorpay" && existing.paymentStatus !== "paid") {
-            return res.status(400).json({ message: "This order is still awaiting online payment" });
+        if (existing.paymentMethod !== "Cash on Delivery" && existing.paymentStatus !== "paid") {
+            return res.status(400).json({ message: "This order is still awaiting online payment" }); // includes QR
         }
 
         const set = { status };
@@ -333,7 +360,7 @@ const updateOrderStatus = async (req, res) => {
         }
 
         const updated = await Order.findOneAndUpdate(
-            { _id: existing._id, status: existing.status },   // fails if someone changed it meanwhile
+            { _id: existing._id, status: existing.status, paymentStatus: existing.paymentStatus },   // fails if someone changed it meanwhile
             { $set: set, $push: { statusHistory: historyEntry(status, "admin") } },
             { new: true }
         );
@@ -353,7 +380,26 @@ const updateOrderStatus = async (req, res) => {
 // @route   PUT /api/orders/:id/refunded        body: { refundId? }
 const markRefunded = async (req, res) => {
     try {
+        // Refunds are always for the whole order: refuse an amount or quantity rather than ignore it
+        if (Object.keys(req.body || {}).some((key) => key !== "refundId")) {
+            return res.status(400).json({ message: "Only a refund reference can be recorded. Partial refunds are not supported." });
+        }
         const refundId = typeof req.body?.refundId === "string" ? req.body.refundId.trim().slice(0, 60) : "";
+        // For Razorpay orders, ask Razorpay whether the money really went back
+        const waiting = await Order.findOne({ _id: req.params.id, paymentStatus: "refund_pending" });
+        if (waiting?.razorpayPaymentId) {
+            let payment;
+            try {
+                payment = await getRazorpay().payments.fetch(waiting.razorpayPaymentId);
+            } catch (error) {
+                console.error("Refund check failed:", error?.error?.description || error.message);
+                return res.status(503).json({ message: "Could not check the refund with Razorpay. Please try again." });
+            }
+            if (!(payment.amount_refunded >= Math.round(waiting.totalPrice * 100))) {
+                return res.status(409).json({ message: "Razorpay does not show this payment as fully refunded yet." });
+            }
+        }
+
         const order = await Order.findOneAndUpdate(
             { _id: req.params.id, paymentStatus: "refund_pending" },
             { $set: { paymentStatus: "refunded", ...(refundId ? { razorpayRefundId: refundId } : {}) } },
@@ -384,11 +430,11 @@ const reorder = async (req, res) => {
 
             if (!product || product.isActive === false) {
                 skipped.push({ ...base, reason: "no longer available", available: 0 });
-            } else if (product.stock <= 0) {
+            } else if (product.stock < 1) {
                 skipped.push({ ...base, reason: "no longer available", available: 0 });
             } else {
-                const quantity = Math.min(line.quantity, product.stock);
-                if (quantity < line.quantity) skipped.push({ ...base, reason: `only ${product.stock} left`, available: product.stock });
+                const quantity = Math.min(line.quantity, Math.floor(product.stock), MAX_QUANTITY_PER_ITEM);
+                if (product.stock < line.quantity) skipped.push({ ...base, reason: `only ${product.stock} left`, available: product.stock });
                 items.push({ ...product.toObject(), quantity });
             }
         }

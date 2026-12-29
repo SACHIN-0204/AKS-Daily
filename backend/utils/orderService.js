@@ -59,10 +59,10 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by 
 
     await restoreStock(order.orderItems);
 
-    if (order.paymentMethod === "Razorpay") {
+    if (order.paymentMethod !== "Cash on Delivery") {
         if (order.paymentStatus === "paid") {
             order.paymentStatus = await refundOrder(order);
-        } else if (order.paymentStatus === "payment_pending") {
+        } else if (order.paymentMethod === "Razorpay" && order.paymentStatus === "payment_pending") {
             // Only if still unpaid: a payment may have landed (and been refunded) since we cancelled
             const failed = await Order.updateOne({ _id: order._id, paymentStatus: "payment_pending" }, { $set: { paymentStatus: "failed" } });
             order.paymentStatus = failed.modifiedCount ? "failed" : (await Order.findById(order._id)).paymentStatus;
@@ -73,9 +73,20 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by 
 
 // ---------------------------------------------------------------- confirming an online payment
 // Used by BOTH the browser verification and the Razorpay webhook so they behave identically.
+// A payment id already used by another order is refused by a unique index (outcome "conflict").
 // Outcomes: "paid" (newly marked paid), "duplicate" (same payment seen again), "refunded" (the order
 // was cancelled while the customer was paying, so the money is being returned), "conflict".
 const confirmOnlinePayment = async (order, paymentId) => {
+    try {
+        return await recordPayment(order, paymentId);
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+        console.error(`Payment ${paymentId} is already recorded on another order (order ${order._id})`);
+        return { outcome: "conflict", order };
+    }
+};
+
+const recordPayment = async (order, paymentId) => {
     const paid = await Order.findOneAndUpdate(
         { _id: order._id, paymentStatus: "payment_pending", status: { $ne: "cancelled" } },
         { $set: { paymentStatus: "paid", razorpayPaymentId: paymentId, paidAt: new Date() } },
@@ -118,6 +129,7 @@ const paymentProblem = (order, payment) => {
     if (payment.currency !== "INR") return "wrong currency";
     if (payment.amount !== Math.round(order.totalPrice * 100)) return "wrong amount";
     if (payment.status !== "captured") return `not captured (${payment.status})`;
+    if (payment.amount_refunded > 0) return "already refunded";
     return null;
 };
 

@@ -1,3 +1,4 @@
+const { MAX_STOCK } = require("../config/limits");
 const mongoose = require("mongoose");
 const Product = require("../models/Product.js");
 const cloudinary = require("../config/cloudinary.js");
@@ -150,10 +151,29 @@ const getProductById = async (req, res) => {
 };
 
 // @desc    Create a new product
+// Form fields arrive as text. Check the text itself, so "1e3", "0x10" or " " are not converted.
+const numberError = (body) => {
+  const given = (key) => body?.[key] !== undefined && body[key] !== "";
+  const text = (key) => String(body[key]).trim();
+  if (["stock", "expectedStock"].some((k) => given(k) && !(/^\d+$/.test(text(k)) && Number(text(k)) <= MAX_STOCK))) {
+    return `Stock must be a whole number from 0 to ${MAX_STOCK}`;
+  }
+  if (["price", "mrp"].some((k) => given(k) && !/^\d+(\.\d{1,2})?$/.test(text(k)))) {
+    return "Prices must be plain numbers with at most 2 decimals";
+  }
+  return null;
+};
+const STOCK_CHANGED = "Stock changed while you were editing. Reload the product and try again.";
+
 const createProduct = async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: "Product image is required" });
+    }
+    const invalid = numberError(req.body);
+    if (invalid) {
+      await removeImage(req.file.filename);
+      return res.status(400).json({ message: invalid });
     }
     const product = await Product.create({
       ...pickFields(req.body),
@@ -178,7 +198,18 @@ const updateProduct = async (req, res) => {
     }
 
     const oldPublicId = product.imagePublicId;
+
+    const invalid = numberError(req.body);
+    // expectedStock is what the admin's screen showed. Orders placed since then must not be undone.
+    const stale = !invalid && req.body?.expectedStock !== undefined && Number(req.body.expectedStock) !== product.stock;
+    if (invalid || stale) {
+      if (req.file) await removeImage(req.file.filename);
+      return res.status(invalid ? 400 : 409).json({ message: invalid || STOCK_CHANGED });
+    }
+
+    const stockBefore = product.stock;
     Object.assign(product, pickFields(req.body));
+    if (product.isModified("stock")) product.$where = { stock: stockBefore }; // an order may land right now
 
     if (req.file) {
       product.imageUrl = req.file.path;
@@ -190,6 +221,7 @@ const updateProduct = async (req, res) => {
     res.json(product);
   } catch (err) {
     if (req.file) await removeImage(req.file.filename);
+    if (err.name === "DocumentNotFoundError") return res.status(409).json({ message: STOCK_CHANGED });
     const status = err.name === "ValidationError" ? 400 : 500;
     res.status(status).json({ message: err.message });
   }

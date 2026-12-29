@@ -1,0 +1,660 @@
+diff --git a/backend/controllers/orderController.js b/backend/controllers/orderController.js
+index 7e7f2da..3fb333e 100644
+--- a/backend/controllers/orderController.js
++++ b/backend/controllers/orderController.js
+@@ -5,6 +5,7 @@ const Product = require("../models/Product");
+ const User = require("../models/User");
+ const Counter = require("../models/Counter");
+ const settings = require("../config/settings");
++const { readKey } = require("../utils/idempotency");
+ const { MAX_QUANTITY_PER_ITEM } = require("../config/limits");
+ const { calculateTotals, sumLines } = require("../utils/pricing");
+ const { verifiedStudentEmail } = require("../utils/student");
+@@ -13,6 +14,7 @@ const {
+     historyEntry, restoreStock, cancelOrder,
+ } = require("../utils/orderService");
+ const { isServiceable, slotsEnabled, resolveSlot } = require("../utils/deliverySlots");
++const { getRazorpay } = require("../utils/razorpay");
+ const { sendOrderEmailById } = require("../utils/orderEmail");
+ const { notifyOrderSms } = require("../utils/notify");
+ 
+@@ -76,6 +78,21 @@ const rememberCustomer = async (userId, address, phone) => {
+     }
+ };
+ 
++// Answers a repeated request with the order it already created. Returns false if there is none.
++const replay = async (req, res, { key, hash }) => {
++    if (!key) return false;
++    const earlier = await Order.findOne({ user: req.user._id, idempotencyKey: key }).select("+requestHash");
++    if (!earlier) return false;
++    if (earlier.requestHash !== hash) {
++        res.status(409).json({ message: "This checkout was already used for a different order. Please refresh and try again." });
++    } else {
++        const order = earlier.toObject();
++        delete order.requestHash;
++        res.status(200).json({ message: "Order already created", order });
++    }
++    return true;
++};
++
+ // @desc    Create a new order
+ // @route   POST /api/orders
+ // @access  Private
+@@ -86,8 +103,11 @@ const rememberCustomer = async (userId, address, phone) => {
+ const createOrder = async (req, res) => {
+     const reserved = [];
+     let orderSaved = false;
++    const idempotency = readKey(req);
+ 
+     try {
++        if (idempotency.error) return res.status(400).json({ message: idempotency.error });
++        if (await replay(req, res, idempotency)) return;
+         const { orderItems, address, contactPhone, deliverySlot, paymentMethod, studentBypass, expectedTotal } = req.body;
+ 
+         // Only deliver inside our service area (SERVICE_PINCODES in config/settings.js)
+@@ -160,6 +180,7 @@ const createOrder = async (req, res) => {
+             contactPhone,
+             ...(slot ? { deliverySlot: slot } : {}),
+             paymentMethod,
++            ...(idempotency.key ? { idempotencyKey: idempotency.key, requestHash: idempotency.hash } : {}),
+             paymentStatus: online ? "payment_pending" : "cod_pending",
+             status: "pending",
+             expiresAt: online ? new Date(Date.now() + settings.PAYMENT_HOLD_MINUTES * 60 * 1000) : undefined,
+@@ -176,11 +197,16 @@ const createOrder = async (req, res) => {
+             notifyOrderSms(order, "order-confirmed");
+         }
+ 
+-        res.status(201).json({ message: "Order created successfully", order });
++        const saved = order.toObject();
++        delete saved.idempotencyKey;
++        delete saved.requestHash;
++        res.status(201).json({ message: "Order created successfully", order: saved });
+     } catch (error) {
+         if (!orderSaved && reserved.length) {
+             await restoreStock(reserved).catch((e) => console.error("Stock rollback failed:", e));
+         }
++        // The same request arrived twice at once and the other copy saved first
++        if (error.code === 11000 && !orderSaved && (await replay(req, res, idempotency).catch(() => false))) return;
+         console.error("Create order failed:", error);
+         res.status(error.status || 500).json({ message: error.status ? error.message : "Something went wrong. Please try again." });
+     }
+@@ -322,8 +348,8 @@ const updateOrderStatus = async (req, res) => {
+             return res.status(400).json({ message: `An order cannot move back from ${existing.status} to ${status}` });
+         }
+         // Don't send out goods that haven't been paid for
+-        if (existing.paymentMethod === "Razorpay" && existing.paymentStatus !== "paid") {
+-            return res.status(400).json({ message: "This order is still awaiting online payment" });
++        if (existing.paymentMethod !== "Cash on Delivery" && existing.paymentStatus !== "paid") {
++            return res.status(400).json({ message: "This order is still awaiting online payment" }); // includes QR
+         }
+ 
+         const set = { status };
+@@ -334,7 +360,7 @@ const updateOrderStatus = async (req, res) => {
+         }
+ 
+         const updated = await Order.findOneAndUpdate(
+-            { _id: existing._id, status: existing.status },   // fails if someone changed it meanwhile
++            { _id: existing._id, status: existing.status, paymentStatus: existing.paymentStatus },   // fails if someone changed it meanwhile
+             { $set: set, $push: { statusHistory: historyEntry(status, "admin") } },
+             { new: true }
+         );
+@@ -359,6 +385,21 @@ const markRefunded = async (req, res) => {
+             return res.status(400).json({ message: "Only a refund reference can be recorded. Partial refunds are not supported." });
+         }
+         const refundId = typeof req.body?.refundId === "string" ? req.body.refundId.trim().slice(0, 60) : "";
++        // For Razorpay orders, ask Razorpay whether the money really went back
++        const waiting = await Order.findOne({ _id: req.params.id, paymentStatus: "refund_pending" });
++        if (waiting?.razorpayPaymentId) {
++            let payment;
++            try {
++                payment = await getRazorpay().payments.fetch(waiting.razorpayPaymentId);
++            } catch (error) {
++                console.error("Refund check failed:", error?.error?.description || error.message);
++                return res.status(503).json({ message: "Could not check the refund with Razorpay. Please try again." });
++            }
++            if (!(payment.amount_refunded >= Math.round(waiting.totalPrice * 100))) {
++                return res.status(409).json({ message: "Razorpay does not show this payment as fully refunded yet." });
++            }
++        }
++
+         const order = await Order.findOneAndUpdate(
+             { _id: req.params.id, paymentStatus: "refund_pending" },
+             { $set: { paymentStatus: "refunded", ...(refundId ? { razorpayRefundId: refundId } : {}) } },
+diff --git a/backend/controllers/paymentController.js b/backend/controllers/paymentController.js
+index 8268ad9..f25cfb5 100644
+--- a/backend/controllers/paymentController.js
++++ b/backend/controllers/paymentController.js
+@@ -1,5 +1,6 @@
+ const crypto = require("crypto");
+ const Order = require("../models/Order");
++const WebhookEvent = require("../models/WebhookEvent");
+ const { getRazorpay } = require("../utils/razorpay");
+ const { confirmOnlinePayment, paymentProblem, captureIfAuthorized } = require("../utils/orderService");
+ const { sendOrderEmailById } = require("../utils/orderEmail");
+@@ -130,40 +131,73 @@ const verifyPayment = async (req, res) => {
+     }
+ };
+ 
+-// @desc    Razorpay tells us a payment succeeded (works even if the customer closed the tab)
++// ---------------------------------------------------------------- webhook
++// The signature shows the message came from Razorpay. What we act on is still what the Razorpay API
++// says NOW: a message can be old, repeated or out of order.
++const ID = /^(pay|rfnd)_[A-Za-z0-9_]+$/;
++
++const onPaid = async (paymentId) => {
++    const payment = await getRazorpay().payments.fetch(paymentId);
++    if (typeof payment?.order_id !== "string") return;
++    const order = await Order.findOne({ razorpayOrderId: payment.order_id });
++    if (!order) return;
++    const problem = paymentProblem(order, payment);
++    if (problem) return console.error(`Webhook: order ${order._id}, payment ${paymentId} ${problem}`);
++    const result = await confirmOnlinePayment(order, payment.id);
++    if (result.outcome === "paid") announcePaid(result.order);
++};
++
++// A refund sent from the Razorpay dashboard: stop treating the order as paid
++const onRefund = async (paymentId, refundId) => {
++    const order = await Order.findOne({ razorpayPaymentId: paymentId });
++    if (!order) return;
++    const payment = await getRazorpay().payments.fetch(paymentId);
++    if (!(payment.amount_refunded >= Math.round(order.totalPrice * 100))) {
++        return console.error(`Order ${order._id}: partial refund on ${paymentId}, please review it`);
++    }
++    await Order.updateOne(
++        { _id: order._id, paymentStatus: { $in: ["paid", "refund_pending"] } },
++        { $set: { paymentStatus: "refunded", razorpayRefundId: refundId } }
++    );
++};
++
+ // @route   POST /api/payments/webhook      (mounted with express.raw, BEFORE express.json)
+ // @access  Public, but only accepted with a valid signature
+ // Dashboard setup: Settings > Webhooks > URL https://<domain>/api/payments/webhook,
+-// events payment.captured and order.paid, secret = RAZORPAY_WEBHOOK_SECRET.
++// events payment.captured, order.paid and refund.processed, secret = RAZORPAY_WEBHOOK_SECRET.
+ const webhook = async (req, res) => {
++    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
++    const signature = req.get("x-razorpay-signature");
++    const raw = Buffer.isBuffer(req.body) ? req.body : null;
++    if (!secret || !signature || !raw || !safeEqual(hmacHex(secret, raw), signature)) {
++        return res.status(400).json({ message: "Invalid signature" });
++    }
++
++    let event;
+     try {
+-        const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+-        const signature = req.get("x-razorpay-signature");
+-        const raw = Buffer.isBuffer(req.body) ? req.body : null;
++        event = JSON.parse(raw.toString("utf8"));
++    } catch {
++        return res.status(400).json({ message: "Invalid body" });
++    }
+ 
+-        if (!secret || !signature || !raw || !safeEqual(hmacHex(secret, raw), signature)) {
+-            return res.status(400).json({ message: "Invalid signature" });
++    try {
++        const eventKey = crypto.createHash("sha256").update(raw).digest("hex");
++        if (await WebhookEvent.exists({ _id: eventKey })) return res.status(200).json({ received: true, duplicate: true });
++
++        const payment = event.payload?.payment?.entity;
++        const refund = event.payload?.refund?.entity;
++        if (["payment.captured", "order.paid"].includes(event.event) && ID.test(payment?.id)) {
++            await onPaid(payment.id);
++        } else if (event.event === "refund.processed" && ID.test(refund?.payment_id) && ID.test(refund?.id)) {
++            await onRefund(refund.payment_id, refund.id);
+         }
+ 
+-        const event = JSON.parse(raw.toString("utf8"));
+-        if (["payment.captured", "order.paid"].includes(event.event)) {
+-            const payment = event.payload?.payment?.entity;
+-            const razorpayOrderId = payment?.order_id || event.payload?.order?.entity?.id;
+-            if (payment?.id && razorpayOrderId) {
+-                const order = await Order.findOne({ razorpayOrderId });
+-                const problem = order && paymentProblem(order, payment);
+-                if (problem) console.error(`Webhook: order ${order._id}, payment ${payment.id} ${problem}`);
+-                if (order && !problem) {
+-                    const result = await confirmOnlinePayment(order, payment.id);
+-                    if (result.outcome === "paid") announcePaid(result.order);
+-                }
+-            }
+-        }
+-        // Always answer 200 for a correctly signed event, or Razorpay keeps retrying
++        // Remembered only after it was handled, so a failed delivery is processed again
++        await WebhookEvent.updateOne({ _id: eventKey }, { $setOnInsert: { event: String(event.event) } }, { upsert: true });
+         res.status(200).json({ received: true });
+     } catch (error) {
+-        console.error("Razorpay webhook error:", error);
+-        res.status(500).json({ message: "Webhook error" });
++        console.error("Razorpay webhook error:", error?.error?.description || error.message);
++        res.status(503).json({ message: "Webhook error" }); // Razorpay retries
+     }
+ };
+ 
+diff --git a/backend/models/Order.js b/backend/models/Order.js
+index df679f1..058c96b 100644
+--- a/backend/models/Order.js
++++ b/backend/models/Order.js
+@@ -64,10 +64,13 @@ const orderSchema = new mongoose.Schema(
+         ],
+ 
+         // Razorpay bookkeeping. razorpayOrderId is how a payment is tied back to this order.
+-        razorpayOrderId: { type: String, default: null, index: true },
++        razorpayOrderId: { type: String, default: null },
+         razorpayPaymentId: { type: String, default: null },
+         razorpayRefundId: { type: String, default: null },
+         paidAt: { type: Date },
++        // Set from the Idempotency-Key header (utils/idempotency.js)
++        idempotencyKey: { type: String, select: false },
++        requestHash: { type: String, select: false },
+         // An unpaid online order releases its reserved stock after this moment
+         expiresAt: { type: Date },
+ 
+@@ -87,6 +90,11 @@ orderSchema.virtual("timestamp").get(function () {
+     return this.createdAt;
+ });
+ 
++// One Razorpay order and one payment can belong to only one of our orders
++const text = { $type: "string" };
++orderSchema.index({ razorpayOrderId: 1 }, { unique: true, name: "unique_razorpay_order", partialFilterExpression: { razorpayOrderId: text } });
++orderSchema.index({ razorpayPaymentId: 1 }, { unique: true, name: "unique_razorpay_payment", partialFilterExpression: { razorpayPaymentId: text } });
++orderSchema.index({ user: 1, idempotencyKey: 1 }, { unique: true, name: "unique_checkout", partialFilterExpression: { idempotencyKey: text } });
+ orderSchema.index({ createdAt: -1 });
+ orderSchema.index({ paymentMethod: 1, paymentStatus: 1, status: 1, expiresAt: 1 }); // abandoned-payment sweep
+ 
+diff --git a/backend/models/WebhookEvent.js b/backend/models/WebhookEvent.js
+new file mode 100644
+index 0000000..acb5de1
+--- /dev/null
++++ b/backend/models/WebhookEvent.js
+@@ -0,0 +1,11 @@
++const mongoose = require("mongoose");
++
++// Webhook messages already handled. Razorpay repeats deliveries; a repeat must do nothing.
++// The id is a hash of the signed body, so it cannot be forged through an unsigned header.
++const schema = new mongoose.Schema({
++    _id: String,
++    event: String,
++    createdAt: { type: Date, default: Date.now, expires: 30 * 24 * 60 * 60 },
++});
++
++module.exports = mongoose.model("WebhookEvent", schema);
+diff --git a/backend/package.json b/backend/package.json
+index 86d737f..50b229c 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -14,7 +14,7 @@
+     "dev": "nodemon index.js",
+     "seed": "node seed.js",
+     "test": "node --test test/phase1.test.js test/slots.test.js test/hardening.test.js test/access-control.test.js test/secrets.test.js",
+-    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js test/isolation.integration.test.js test/pricing.integration.test.js test/quantity.integration.test.js",
++    "test:integration": "node --test --test-concurrency=1 test/phase2.integration.test.js test/phase3.integration.test.js test/hardening.integration.test.js test/account.integration.test.js test/access-control.integration.test.js test/isolation.integration.test.js test/pricing.integration.test.js test/quantity.integration.test.js test/payments.integration.test.js",
+     "db:constraints": "node scripts/db-constraints.js",
+     "test:http": "node --test test/http.test.js",
+     "check-env": "node scripts/check-env.js",
+diff --git a/backend/scripts/db-constraints.js b/backend/scripts/db-constraints.js
+index af43f16..39cf4b7 100644
+--- a/backend/scripts/db-constraints.js
++++ b/backend/scripts/db-constraints.js
+@@ -10,6 +10,8 @@ const { applyConstraints } = require("../utils/dbConstraints");
+     for (const [name, count] of Object.entries(invalid)) {
+         console.log(`${name}: rules applied${count ? `; ${count} existing document(s) break them, please review` : ""}`);
+     }
++    await require("../models/Order").createIndexes(); // fails loudly if two orders share a payment
++    console.log("orders: unique payment indexes in place");
+     await mongoose.disconnect();
+ })().catch((error) => {
+     console.error("Could not apply database rules:", error.message);
+diff --git a/backend/test/hardening.integration.test.js b/backend/test/hardening.integration.test.js
+index abe0621..f0977c4 100644
+--- a/backend/test/hardening.integration.test.js
++++ b/backend/test/hardening.integration.test.js
+@@ -231,7 +231,7 @@ test("payment verify: bad signature refused, good one marks paid once (idempoten
+ 
+ test("payment webhook: signed event marks the order paid; wrong signature does not", async () => {
+     const { id, rzp } = await online();
+-    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: await paymentFor(rzp, "pay_w1") } } });
++    const body = JSON.stringify({ event: "payment.captured", payload: { payment: { entity: (paidOrders.set("pay_w1", rzp), await paymentFor(rzp, "pay_w1")) } } });
+     const goodSig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest("hex");
+ 
+     assert.equal((await call("POST", "/api/payments/webhook", { raw: body, headers: { "x-razorpay-signature": "00".repeat(32) } })).status, 400);
+diff --git a/backend/test/payments.integration.test.js b/backend/test/payments.integration.test.js
+new file mode 100644
+index 0000000..fd2ce6b
+--- /dev/null
++++ b/backend/test/payments.integration.test.js
+@@ -0,0 +1,190 @@
++// Payments: only what Razorpay itself reports counts, and repeating anything changes nothing.
++//   TEST_MONGO_URI=mongodb://127.0.0.1:27017/apna-basket-test npm run test:integration
++// It DELETES data in that database, so never point it at real data.
++if (!process.env.TEST_MONGO_URI) {
++    console.log("Skipping integration tests: set TEST_MONGO_URI to run them.");
++    process.exit(0);
++}
++if (!/test/i.test(process.env.TEST_MONGO_URI)) {
++    console.error("TEST_MONGO_URI must contain the word 'test' (safety check).");
++    process.exit(1);
++}
++Object.assign(process.env, {
++    NODE_ENV: "test", JWT_SECRET: "payments-test-jwt-secret-payments-test-12", DISABLE_RATE_LIMIT: "true",
++    RAZORPAY_KEY_ID: "rzp_test_key", RAZORPAY_KEY_SECRET: "rzp_secret_for_tests", RAZORPAY_WEBHOOK_SECRET: "whsec_for_tests",
++    DELIVERY_SLOTS: "off", SERVICE_PINCODES: "", DELIVERY_FEE: "40", FREE_DELIVERY_ABOVE: "0",
++});
++
++const test = require("node:test");
++const assert = require("node:assert/strict");
++const crypto = require("node:crypto");
++const jwt = require("jsonwebtoken");
++const mongoose = require("mongoose");
++const app = require("../index");
++const User = require("../models/User");
++const Product = require("../models/Product");
++const Order = require("../models/Order");
++const WebhookEvent = require("../models/WebhookEvent");
++const { getRazorpay } = require("../utils/razorpay");
++
++let server, base, buyer, admin, product, payments, gatewayDown;
++const address = { fullName: "Riya", street: "12 MG Road", city: "Indore", state: "MP", zipCode: "452001" };
++const call = async (method, path, { as, body, raw, headers = {} } = {}) => {
++    const res = await fetch(`${base}/api${path}`, {
++        method,
++        headers: { "Content-Type": "application/json", ...(as ? { Authorization: `Bearer ${jwt.sign({ id: as._id }, process.env.JWT_SECRET)}` } : {}), ...headers },
++        body: raw ?? (body ? JSON.stringify(body) : undefined),
++    });
++    return { status: res.status, data: await res.json().catch(() => ({})) };
++};
++const sign = (secret, data) => crypto.createHmac("sha256", secret).update(data).digest("hex");
++const hook = (event, payload, signature) => {
++    const raw = JSON.stringify({ event, payload });
++    return call("POST", "/payments/webhook", { raw, headers: { "x-razorpay-signature": signature ?? sign(process.env.RAZORPAY_WEBHOOK_SECRET, raw) } });
++};
++const captured = (id) => hook("payment.captured", { payment: { entity: { id } } });
++const place = (extra = {}, headers = {}) => call("POST", "/orders", {
++    as: buyer, headers,
++    body: { orderItems: [{ productId: String(product._id), quantity: 2 }], address, contactPhone: "9876543210", ...extra },
++});
++const onlineOrder = async (paymentId = "pay_1") => {
++    const id = (await place({ paymentMethod: "Razorpay" })).data.order._id;
++    const rzp = `order_${id}`;
++    await Order.updateOne({ _id: id }, { razorpayOrderId: rzp });
++    payments.set(paymentId, { id: paymentId, order_id: rzp, currency: "INR", status: "captured", amount: 24000, amount_refunded: 0 });
++    return { id, rzp };
++};
++const get = (id) => Order.findById(id);
++
++test.before(async () => {
++    await mongoose.connect(process.env.TEST_MONGO_URI);
++    await mongoose.connection.dropDatabase();
++    await Order.init(); // the unique indexes are part of what is tested
++    server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
++    base = `http://127.0.0.1:${server.address().port}`;
++    buyer = await User.create({ username: "B", email: "b@shop.in", verified: true });
++    admin = await User.create({ username: "A", email: "a@shop.in", verified: true, role: "admin" });
++    getRazorpay().payments.fetch = async (id) => {
++        if (gatewayDown || !payments.has(id)) throw new Error("gateway unavailable");
++        return payments.get(id);
++    };
++});
++test.beforeEach(async () => {
++    payments = new Map();
++    gatewayDown = false;
++    await Promise.all([Order.deleteMany({}), Product.deleteMany({}), WebhookEvent.deleteMany({})]);
++    product = await Product.create({ name: "Atta", description: "Flour", category: "Staples", price: 100, stock: 20, imageUrl: "x" });
++});
++test.after(async () => {
++    await mongoose.connection.dropDatabase();
++    await mongoose.disconnect();
++    server.close();
++});
++
++test("an unsigned or wrongly signed webhook changes nothing", async () => {
++    const o = await onlineOrder();
++    for (const signature of ["", "abc", sign("wrong", "x")]) {
++        assert.equal((await hook("payment.captured", { payment: { entity: { id: "pay_1" } } }, signature)).status, 400);
++    }
++    assert.equal((await get(o.id)).paymentStatus, "payment_pending");
++});
++
++test("the webhook believes Razorpay's API, not its own message", async () => {
++    const o = await onlineOrder();
++    const claim = { ...payments.get("pay_1") };
++    for (const real of [{ status: "failed" }, { amount: 100 }, { currency: "USD" }, { amount_refunded: 24000 }, { order_id: "order_other" }]) {
++        payments.set("pay_1", { ...claim, ...real });
++        // a different body each time, so it is not treated as a repeat
++        assert.equal((await hook("payment.captured", { payment: { entity: claim } , note: JSON.stringify(real) })).status, 200);
++        assert.equal((await get(o.id)).paymentStatus, "payment_pending", JSON.stringify(real));
++    }
++});
++
++test("a failed check asks Razorpay to retry, and the retry then works", async () => {
++    const o = await onlineOrder();
++    gatewayDown = true;
++    assert.equal((await captured("pay_1")).status, 503);
++    assert.equal((await get(o.id)).paymentStatus, "payment_pending");
++    gatewayDown = false;
++    assert.equal((await captured("pay_1")).status, 200);
++    assert.equal((await get(o.id)).paymentStatus, "paid");
++});
++
++test("repeated and simultaneous deliveries record the payment once", async () => {
++    const o = await onlineOrder();
++    await Promise.all(Array.from({ length: 6 }, () => captured("pay_1")));
++    const paidAt = (await get(o.id)).paidAt.getTime();
++    assert.equal((await captured("pay_1")).data.duplicate, true);
++    assert.equal((await get(o.id)).paidAt.getTime(), paidAt);
++});
++
++test("one payment cannot pay for two orders", async () => {
++    const first = await onlineOrder();
++    await captured("pay_1");
++    const second = await onlineOrder("pay_2");
++    await assert.rejects(Order.updateOne({ _id: second.id }, { razorpayPaymentId: "pay_1" }), /duplicate key/);
++    await assert.rejects(Order.updateOne({ _id: second.id }, { razorpayOrderId: first.rzp }), /duplicate key/);
++});
++
++test("nothing is packed or shipped until payment is confirmed", async () => {
++    const o = await onlineOrder();
++    const move = (status, id = o.id) => call("PUT", `/orders/${id}/status`, { as: admin, body: { status } });
++    for (const status of ["confirmed", "packed", "shipped", "delivered"]) assert.equal((await move(status)).status, 400, status);
++    // QR orders saved earlier are held to the same rule
++    await Order.updateOne({ _id: o.id }, { paymentMethod: "UPI QR" });
++    assert.equal((await move("packed")).status, 400);
++    await Order.updateOne({ _id: o.id }, { paymentMethod: "Razorpay" });
++    await captured("pay_1");
++    assert.equal((await move("packed")).status, 200);
++});
++
++test("an admin cannot mark a Razorpay refund done unless Razorpay shows it", async () => {
++    const o = await onlineOrder();
++    await Order.updateOne({ _id: o.id }, { paymentStatus: "refund_pending", razorpayPaymentId: "pay_1" });
++    const mark = () => call("PUT", `/orders/${o.id}/refunded`, { as: admin });
++    assert.equal((await mark()).status, 409);
++    gatewayDown = true;
++    assert.equal((await mark()).status, 503);
++    gatewayDown = false;
++    payments.get("pay_1").amount_refunded = 24000;
++    assert.equal((await mark()).status, 200);
++});
++
++test("a full refund from the Razorpay dashboard stops the order; a partial one does not change it", async () => {
++    const o = await onlineOrder();
++    await captured("pay_1");
++    const refunded = (note) => hook("refund.processed", { refund: { entity: { id: "rfnd_1", payment_id: "pay_1" } }, note });
++    payments.get("pay_1").amount_refunded = 100;
++    await refunded(1);
++    assert.equal((await get(o.id)).paymentStatus, "paid");
++    payments.get("pay_1").amount_refunded = 24000;
++    await refunded(2);
++    assert.equal((await get(o.id)).paymentStatus, "refunded");
++    assert.equal((await call("PUT", `/orders/${o.id}/status`, { as: admin, body: { status: "packed" } })).status, 400);
++});
++
++const key = { "Idempotency-Key": "checkout-0123456789" };
++
++test("sending the same order again returns the first one", async () => {
++    const first = await place({}, key);
++    const again = await place({}, key);
++    assert.equal(first.status, 201);
++    assert.equal(again.status, 200);
++    assert.equal(again.data.order._id, first.data.order._id);
++    assert.equal(again.data.order.requestHash, undefined);
++    assert.equal((await Product.findById(product._id)).stock, 18);
++});
++
++test("simultaneous copies create one order and reserve stock once", async () => {
++    const results = await Promise.all(Array.from({ length: 6 }, () => place({}, key)));
++    assert.equal(await Order.countDocuments(), 1);
++    assert.equal((await Product.findById(product._id)).stock, 18);
++    assert.equal(results.filter((r) => r.status === 201).length, 1);
++    assert.equal(results.filter((r) => r.status === 200).length, 5);
++});
++
++test("a key cannot be reused for a different order, and must be well formed", async () => {
++    await place({}, key);
++    assert.equal((await place({ orderItems: [{ productId: String(product._id), quantity: 3 }] }, key)).status, 409);
++    assert.equal((await place({}, { "Idempotency-Key": "short" })).status, 400);
++});
+diff --git a/backend/utils/idempotency.js b/backend/utils/idempotency.js
+new file mode 100644
+index 0000000..3182002
+--- /dev/null
++++ b/backend/utils/idempotency.js
+@@ -0,0 +1,15 @@
++// "Place order" sent twice (lost connection, double tap) must create one order.
++// The browser sends an Idempotency-Key header and repeats it when it retries the same request.
++const crypto = require("crypto");
++
++const KEY = /^[A-Za-z0-9_-]{16,100}$/;
++
++const readKey = (req) => {
++    const key = req.get("Idempotency-Key");
++    if (key === undefined) return {};
++    if (!KEY.test(key)) return { error: "Invalid Idempotency-Key" };
++    // req.body is already normalised by validate.order
++    return { key, hash: crypto.createHash("sha256").update(JSON.stringify(req.body)).digest("hex") };
++};
++
++module.exports = { readKey };
+diff --git a/backend/utils/orderService.js b/backend/utils/orderService.js
+index a0c6e84..f33d7c3 100644
+--- a/backend/utils/orderService.js
++++ b/backend/utils/orderService.js
+@@ -59,10 +59,10 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by
+ 
+     await restoreStock(order.orderItems);
+ 
+-    if (order.paymentMethod === "Razorpay") {
++    if (order.paymentMethod !== "Cash on Delivery") {
+         if (order.paymentStatus === "paid") {
+             order.paymentStatus = await refundOrder(order);
+-        } else if (order.paymentStatus === "payment_pending") {
++        } else if (order.paymentMethod === "Razorpay" && order.paymentStatus === "payment_pending") {
+             // Only if still unpaid: a payment may have landed (and been refunded) since we cancelled
+             const failed = await Order.updateOne({ _id: order._id, paymentStatus: "payment_pending" }, { $set: { paymentStatus: "failed" } });
+             order.paymentStatus = failed.modifiedCount ? "failed" : (await Order.findById(order._id)).paymentStatus;
+@@ -73,9 +73,20 @@ const cancelOrder = async (filter, { allowedFrom = ["pending"], reason = "", by
+ 
+ // ---------------------------------------------------------------- confirming an online payment
+ // Used by BOTH the browser verification and the Razorpay webhook so they behave identically.
++// A payment id already used by another order is refused by a unique index (outcome "conflict").
+ // Outcomes: "paid" (newly marked paid), "duplicate" (same payment seen again), "refunded" (the order
+ // was cancelled while the customer was paying, so the money is being returned), "conflict".
+ const confirmOnlinePayment = async (order, paymentId) => {
++    try {
++        return await recordPayment(order, paymentId);
++    } catch (error) {
++        if (error.code !== 11000) throw error;
++        console.error(`Payment ${paymentId} is already recorded on another order (order ${order._id})`);
++        return { outcome: "conflict", order };
++    }
++};
++
++const recordPayment = async (order, paymentId) => {
+     const paid = await Order.findOneAndUpdate(
+         { _id: order._id, paymentStatus: "payment_pending", status: { $ne: "cancelled" } },
+         { $set: { paymentStatus: "paid", razorpayPaymentId: paymentId, paidAt: new Date() } },
+@@ -118,6 +129,7 @@ const paymentProblem = (order, payment) => {
+     if (payment.currency !== "INR") return "wrong currency";
+     if (payment.amount !== Math.round(order.totalPrice * 100)) return "wrong amount";
+     if (payment.status !== "captured") return `not captured (${payment.status})`;
++    if (payment.amount_refunded > 0) return "already refunded";
+     return null;
+ };
+ 
+diff --git a/frontend/src/__tests__/checkoutKey.test.js b/frontend/src/__tests__/checkoutKey.test.js
+new file mode 100644
+index 0000000..a6dd0c8
+--- /dev/null
++++ b/frontend/src/__tests__/checkoutKey.test.js
+@@ -0,0 +1,9 @@
++import { checkoutKey } from '../utils/checkoutKey';
++
++test('a retry keeps its key and a changed order gets a new one', () => {
++  const ref = { current: {} };
++  const first = checkoutKey(ref, 'cart-1');
++  expect(first).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
++  expect(checkoutKey(ref, 'cart-1')).toBe(first);
++  expect(checkoutKey(ref, 'cart-2')).not.toBe(first);
++});
+diff --git a/frontend/src/pages/Checkout.jsx b/frontend/src/pages/Checkout.jsx
+index 336552b..0e71115 100644
+--- a/frontend/src/pages/Checkout.jsx
++++ b/frontend/src/pages/Checkout.jsx
+@@ -8,6 +8,7 @@ import { useStoreConfig } from "../hooks/useStoreConfig";
+ import { payForOrder, PaymentCancelled } from "../utils/razorpay";
+ import { useT } from "../i18n/LanguageContext";
+ import PhoneLogin from "../components/PhoneLogin";
++import { checkoutKey } from "../utils/checkoutKey";
+ import StudentDiscount from "../components/StudentDiscount";
+ import "../styles/product.css";
+ 
+@@ -47,6 +48,7 @@ const Checkout = () => {
+   // An online order that was created but not yet paid. Retrying pays THIS order; it never creates a second one.
+   const [pendingOrder, setPendingOrder] = useState(null);
+   const submitting = useRef(false);
++  const attempt = useRef({}); // repeated "Place order" of the same cart must not create two orders
+ 
+   const orderItems = useMemo(
+     () => cartItems.map((item) => ({ productId: item._id, quantity: item.quantity })),
+@@ -183,10 +185,7 @@ const Checkout = () => {
+         return;
+       }
+ 
+-      const res = await fetch("/api/orders", {
+-        method: "POST",
+-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+-        body: JSON.stringify({
++      const body = JSON.stringify({
+           orderItems,
+           address,
+           contactPhone: phone.trim(),
+@@ -194,11 +193,16 @@ const Checkout = () => {
+           paymentMethod,
+           studentBypass,
+           expectedTotal: quote.totalPrice,
+-        }),
++        });
++      const res = await fetch("/api/orders", {
++        method: "POST",
++        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "Idempotency-Key": checkoutKey(attempt, body) },
++        body,
+       });
+       const data = await res.json().catch(() => ({}));
+       if (data.priceChanged) setRequote((n) => n + 1);
+       if (!res.ok) throw new Error(data.message || t("checkout.err.place"));
++      attempt.current = {}; // saved: the next order gets a new key
+ 
+       if (paymentMethod === "Razorpay") await pay(data.order);
+       else finish(data.order, false);
+diff --git a/frontend/src/utils/checkoutKey.js b/frontend/src/utils/checkoutKey.js
+new file mode 100644
+index 0000000..1b15dc6
+--- /dev/null
++++ b/frontend/src/utils/checkoutKey.js
+@@ -0,0 +1,8 @@
++// The same request body keeps the same key until the order is saved; any change gets a new one.
++const random = () =>
++  window.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
++
++export const checkoutKey = (ref, body) => {
++  if (ref.current.body !== body) ref.current = { body, key: random() };
++  return ref.current.key;
++};
