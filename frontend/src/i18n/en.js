@@ -204,6 +204,7 @@ const en = {
   'checkout.emptyText': 'Add a few items to place an order.',
   'checkout.verifyHeading': 'Verify your mobile number',
   'checkout.verifyHint': 'We use it to confirm your order and for the delivery person to reach you. No password needed.',
+  'checkout.contact': 'Contact Us',
   'checkout.preferEmail': 'Prefer email?',
   'checkout.loginEmail': 'Log in with email',
   'checkout.details': 'Delivery Details',

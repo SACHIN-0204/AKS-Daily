@@ -517,3 +517,31 @@
 /* Checkout: shop payment QR */
 .checkout-qr { border: 1px solid #d1d5db; border-radius: 10px; padding: 12px; text-align: center; }
 .checkout-qr img { width: 100%; max-width: 320px; height: auto; background: #fff; }
+
+
+/* Contact link */
+.contact-link {
+  display: inline-block;
+  margin-top: 8px;
+  color: #1f8a43;
+  font-weight: 600;
+  text-decoration: underline;
+
+  /* Blinks smoothly every 1.2 seconds */
+  animation: contactLinkFadeIn 0.5s ease both;
+}
+
+/* Pause blinking when the user hovers over it so it's easy to click */
+.contact-link:hover {
+  animation-play-state: paused;
+  color: #004499;
+}
+
+@keyframes blink-effect {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2; /* Use 0 for a complete disappearance */
+  }
+}

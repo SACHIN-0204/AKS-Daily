@@ -235,6 +235,7 @@ const Checkout = () => {
           <PhoneLogin heading={t("checkout.verifyHeading")} hint={t("checkout.verifyHint")} />
           <p style={{ marginTop: 16 }}>
             {t("checkout.preferEmail")} <Link to="/login" state={{ from: "/checkout" }}>{t("checkout.loginEmail")}</Link>
+            <p><Link to="/contact" className="contact-link">{t("checkout.contact")}</Link></p> 
           </p>
           <Link to="/cart" className="back-link">{t("checkout.backToCart")}</Link>
         </div>
