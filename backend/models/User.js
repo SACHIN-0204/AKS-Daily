@@ -77,6 +77,17 @@ const userSchema = new mongoose.Schema({
         type : Date,
         default : null
     },
+    // Google account id, set the first time the customer signs in with Google
+    googleId : { type : String, unique : true, sparse : true, select : false },
+    // Tokens issued before this moment are refused (middleware/authMiddleware.js)
+    passwordChangedAt : { type : Date },
+    // Password reset code (hashed) and its limits
+    resetHash : { type : String, select : false },
+    resetExpires : { type : Date, select : false },
+    resetAttempts : { type : Number, select : false },
+    resetSentAt : { type : Date, select : false },
+    resetSendCount : { type : Number, select : false },
+    resetWindowStart : { type : Date, select : false },
     otpAttempts : {
         type : Number,
         default : 0,
@@ -94,6 +105,10 @@ const userSchema = new mongoose.Schema({
             delete ret.otpExpires;
             delete ret.otpAttempts;
             delete ret.studentPending;
+            delete ret.googleId;
+            delete ret.resetHash;
+            delete ret.resetExpires;
+            delete ret.resetAttempts;
             return ret;
         }
     },
@@ -104,5 +119,10 @@ const userSchema = new mongoose.Schema({
 userSchema.virtual('name').get(function () {
     return this.username;
 });
+
+// True when a login token was issued before the password was last changed
+userSchema.methods.isStaleToken = function (issuedAt) {
+    return Boolean(this.passwordChangedAt) && issuedAt < Math.floor(this.passwordChangedAt.getTime() / 1000);
+};
 
 module.exports = mongoose.model('User', userSchema);

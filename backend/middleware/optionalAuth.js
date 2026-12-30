@@ -7,9 +7,9 @@ const optionalAuth = async (req, res, next) => {
     const header = req.headers.authorization;
     if (header?.startsWith("Bearer ")) {
         try {
-            const { id } = jwt.verify(header.slice(7), process.env.JWT_SECRET, { algorithms: ["HS256"] });
+            const { id, iat } = jwt.verify(header.slice(7), process.env.JWT_SECRET, { algorithms: ["HS256"] });
             const user = await User.findById(id);
-            if (user && !user.deletedAt) req.user = user;
+            if (user && !user.deletedAt && !user.isStaleToken(iat)) req.user = user;
         } catch {
             // guest
         }

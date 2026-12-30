@@ -1,6 +1,7 @@
 import React, { useState, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
+import GoogleButton from "../components/GoogleButton";
 import PhoneLogin from "../components/PhoneLogin";
 import { useT } from "../i18n/LanguageContext";
 import "../styles/register.css";
@@ -111,6 +112,10 @@ const Login = () => {
               />
             </div>
 
+            <p style={{ textAlign: "right" }}>
+              <Link to="/forgot-password">{t("login.forgot")}</Link>
+            </p>
+
             {message.text && (
               <div className={`auth-message ${message.type}`}>{tm(message.text)}</div>
             )}
@@ -129,6 +134,7 @@ const Login = () => {
             </p>
           </form>
           )}
+          <GoogleButton onSuccess={() => navigate("/")} />
         </div>
       </div>
     </div>

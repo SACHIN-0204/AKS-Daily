@@ -53,8 +53,8 @@ test("the public endpoints are exactly this list (change it only on purpose)", (
         "GET /health",
         "GET /products", "GET /products/:id", "GET /products/categories",
         "GET /store/config", "GET /store/pincode/:pin", "GET /store/slots",
-        "POST /auth/login", "POST /auth/otp/request", "POST /auth/otp/verify",
-        "POST /auth/register", "POST /auth/resend-otp", "POST /auth/verify-otp",
+        "POST /auth/forgot-password", "POST /auth/google", "POST /auth/login", "POST /auth/otp/request", "POST /auth/otp/verify",
+        "POST /auth/register", "POST /auth/resend-otp", "POST /auth/reset-password", "POST /auth/verify-otp",
         "POST /contact", "POST /orders/quote", "POST /payments/webhook",
     ]);
 });

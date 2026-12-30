@@ -183,6 +183,28 @@ const hi = {
   'login.success': 'लॉग इन हो गया!',
   'login.failed': 'लॉग इन नहीं हो सका',
 
+  'checkout.editAddress': 'पता बदलें',
+  'checkout.upiQr': 'UPI QR से भुगतान करें',
+  'checkout.qrAlt': 'भुगतान का QR कोड',
+  'checkout.payExactly': 'ठीक {total} का भुगतान करें',
+  'checkout.openUpi': 'अपना UPI ऐप खोलें',
+  'checkout.qrNote': 'भुगतान करके ऑर्डर दें। सामान भेजने से पहले दुकान आपके भुगतान की पुष्टि करेगी।',
+  'order.methodQr': 'यूपीआई QR',
+  'profile.cancelUntil': 'आप {time} तक ऑर्डर रद्द कर सकते हैं',
+  'checkout.contact': 'हमसे संपर्क करें',
+  'login.forgot': 'पासवर्ड भूल गए?',
+  'forgot.title': 'पासवर्ड रीसेट करें',
+  'forgot.subtitle': 'ईमेल पर कोड पाएँ, या Google से आगे बढ़ें।',
+  'forgot.code': 'ईमेल में आया 6 अंकों का कोड',
+  'forgot.newPassword': 'नया पासवर्ड',
+  'forgot.confirm': 'नया पासवर्ड दोबारा लिखें',
+  'forgot.rule': 'कम से कम 8 अक्षर, जिनमें एक अक्षर और एक अंक हो।',
+  'forgot.submit': 'पासवर्ड बदलें और साइन इन करें',
+  'forgot.again': 'दूसरा ईमेल डालें या कोड फिर भेजें',
+  'forgot.back': 'लॉग इन पर वापस जाएँ',
+  'forgot.mismatch': 'दोनों पासवर्ड मेल नहीं खाते।',
+  'google.unavailable': 'Google साइन-इन लोड नहीं हो सका।',
+
   // ---- mobile + code sign-in form
   'phone.heading': 'अपने मोबाइल नंबर से साइन इन करें',
   'phone.number': 'मोबाइल नंबर',
@@ -265,6 +287,7 @@ const hi = {
   'success.title': '🎉 ऑर्डर हो गया!',
   'success.order': 'ऑर्डर {ref}',
   'success.paid': 'आपका भुगतान मिल गया है और ऑर्डर कन्फ़र्म हो गया है।',
+  'success.qr': 'आपका ऑर्डर मिल गया है। दुकान आपका UPI भुगतान जाँचकर सामान भेजेगी।',
   'success.cod': 'आपका ऑर्डर कन्फ़र्म हो गया है। कृपया डिलीवरी वाले के लिए नकद तैयार रखें।',
   'success.note': 'ज़रूरत पड़ी तो हम आपके मोबाइल नंबर पर फ़ोन करेंगे। कन्फ़र्मेशन आपके ईमेल पर भेज दिया गया है।',
   'success.continue': 'खरीदारी जारी रखें',
@@ -402,6 +425,11 @@ const hi = {
 // SMS and email still go out in English.
 // ---------------------------------------------------------------------------
 export const serverMessages = {
+  'If an account exists for this email, a reset code has been sent.': 'अगर इस ईमेल से अकाउंट है, तो रीसेट कोड भेज दिया गया है।',
+  'Invalid or expired code. Please request a new one.': 'कोड गलत है या उसका समय खत्म हो गया है। नया कोड मँगाएँ।',
+  'Google sign-in failed. Please try again.': 'Google साइन-इन नहीं हो सका। दोबारा कोशिश करें।',
+  'For this email address, please use "Forgot password" to get a code.': 'इस ईमेल के लिए "पासवर्ड भूल गए" से कोड मँगाएँ।',
+  'Your password was changed. Please log in again.': 'आपका पासवर्ड बदल गया है। दोबारा लॉग इन करें।',
   'Please verify your college email to get the student discount.': 'विद्यार्थी छूट के लिए कृपया अपना कॉलेज ईमेल सत्यापित करें।',
   'Please enter a college email address.': 'कृपया कॉलेज का ईमेल पता लिखें।',
   'Please wait a minute before asking for another code.': 'नया कोड मँगवाने से पहले कृपया एक मिनट रुकें।',
@@ -464,6 +492,7 @@ export const serverMessages = {
 
 // Messages with numbers or names inside them
 export const serverPatterns = [
+  [/^Orders can be cancelled only within (\d+) hours/, (m) => `ऑर्डर करने के ${m[1]} घंटे के अंदर ही रद्द किया जा सकता है। मदद के लिए दुकान को कॉल करें।`],
   [/^Please wait (\d+) seconds before asking for another code\.$/, (m) => `दूसरा कोड मँगवाने से पहले कृपया ${m[1]} सेकंड रुकें।`],
   [/^Sorry, we do not deliver to PIN code (\d{6}) yet\. Please call the store\.$/, (m) => `माफ़ कीजिए, हम अभी पिन कोड ${m[1]} पर डिलीवरी नहीं करते। कृपया दुकान को फ़ोन करें।`],
   [/^You can save up to (\d+) addresses\. Please delete one first\.$/, (m) => `आप ज़्यादा से ज़्यादा ${m[1]} पते सेव कर सकते हैं। कृपया पहले एक मिटाएँ।`],

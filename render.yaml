@@ -24,6 +24,8 @@ services:
         sync: false
       - key: SMTP_PASS
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false         # Google Cloud "Web application" OAuth client ID
       - key: CONTACT_EMAIL
         sync: false
       - key: CLOUDINARY_CLOUD_NAME

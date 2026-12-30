@@ -19,6 +19,9 @@ const RULES = [
     ["POST", "/auth/login", PUBLIC],
     ["POST", "/auth/otp/request", PUBLIC],
     ["POST", "/auth/otp/verify", PUBLIC],
+    ["POST", "/auth/forgot-password", PUBLIC],
+    ["POST", "/auth/reset-password", PUBLIC],
+    ["POST", "/auth/google", PUBLIC],
     ["GET", "/auth/users", ADMIN],
 
     ["GET", "/me", USER],
@@ -56,6 +59,7 @@ const RULES = [
     ["PUT", "/orders/:id/cancel", USER],
     ["POST", "/orders/:id/cancel", USER],
     ["POST", "/orders/:id/reorder", USER],
+    ["PUT", "/orders/:id/paid", ADMIN],
     ["PUT", "/orders/:id/refunded", ADMIN],
     ["PUT", "/orders/:id/status", ADMIN],
 

@@ -31,6 +31,10 @@ const protect = async (req, res, next) => {
         return res.status(401).json({ message: 'Not authorized, user no longer exists' });
     }
 
+    if (user.isStaleToken(decoded.iat)) {
+        return res.status(401).json({ message: 'Your password was changed. Please log in again.' });
+    }
+
     req.user = user;
     // Private responses must not be kept by browsers or shared caches
     res.setHeader('Cache-Control', 'no-store');

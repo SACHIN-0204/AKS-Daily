@@ -1,5 +1,6 @@
 const { MAX_QUANTITY_PER_ITEM, MAX_ITEMS_PER_ORDER } = require("../config/limits");
 const mongoose = require("mongoose");
+const { PAYMENT_METHODS } = require("../config/settings");
 const { normalizePhone } = require("../utils/phone");
 
 // Small dependency-free request validators. Each one either answers 400 or replaces req.body with a
@@ -53,6 +54,17 @@ const verifyEmailOtp = (req, res, next) => {
   next();
 };
 
+const resetPassword = (req, res, next) => {
+  const b = req.body || {};
+  if (!isStr(b.email) || !EMAIL_RE.test(clean(b.email))) return fail(res, "A valid email is required");
+  if (!isStr(b.otp) || !/^\d{6}$/.test(clean(b.otp))) return fail(res, "OTP must be a 6-digit code");
+  const err = need(b.password, "Password", { min: 8, max: 72 });
+  if (err) return fail(res, err);
+  if (!/[A-Za-z]/.test(b.password) || !/\d/.test(b.password)) return fail(res, "Password must contain at least one letter and one number");
+  req.body = { email: clean(b.email).toLowerCase(), otp: clean(b.otp), password: b.password };
+  next();
+};
+
 // Phone numbers and OTPs may arrive as strings or numbers from the browser; objects are refused
 const phoneBody = (req, res, next) => {
   const b = req.body || {};
@@ -62,7 +74,6 @@ const phoneBody = (req, res, next) => {
   next();
 };
 
-const PAYMENT_METHODS = ["Cash on Delivery", "Razorpay"];
 
 // Money and payment state are decided by the server. A request that tries to set them is refused.
 const SERVER_ONLY = ["price", "mrp", "total", "totalPrice", "itemsTotal", "subtotal", "discount", "discountPercent", "deliveryFee", "tax", "taxAmount", "amount", "paymentStatus", "status", "paidAt"];
@@ -161,4 +172,4 @@ const objectIdParam = (name = "id") => (req, res, next) => {
   next();
 };
 
-module.exports = { register, login, emailOnly, verifyEmailOtp, phoneBody, order, quote, orderStatus, objectIdParam };
+module.exports = { register, login, emailOnly, verifyEmailOtp, resetPassword, phoneBody, order, quote, orderStatus, objectIdParam };

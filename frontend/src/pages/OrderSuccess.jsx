@@ -15,7 +15,7 @@ const OrderSuccess = () => {
       <div className="product-detail-card success-card">
         <h1>{t("success.title")}</h1>
         {orderId && <p><strong>{t("success.order", { ref: state?.orderNumber || shortOrderId(orderId) })}</strong></p>}
-        <p>{online ? t("success.paid") : t("success.cod")}</p>
+        <p>{online ? t("success.paid") : state?.qr ? t("success.qr") : t("success.cod")}</p>
         <p className="success-subtext">{t("success.note")}</p>
 
         <div className="success-actions">

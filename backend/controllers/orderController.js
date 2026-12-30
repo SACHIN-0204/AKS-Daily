@@ -20,6 +20,12 @@ const { notifyOrderSms } = require("../utils/notify");
 
 const MAX_SAVED_ADDRESSES = 5;
 
+// Customers may cancel until packing starts AND within the store's time window
+const cancelDeadline = (order) =>
+    new Date(new Date(order.createdAt || order.timestamp).getTime() + settings.CANCEL_WINDOW_HOURS * 3600 * 1000);
+const withinCancelWindow = (order) => Date.now() < cancelDeadline(order).getTime();
+const customerCanCancel = (order) => CUSTOMER_CANCELLABLE.includes(order.status) && withinCancelWindow(order);
+
 const stockMessage = (unavailable) =>
     "Some items are not available in the quantity you chose: " +
     unavailable
@@ -181,7 +187,7 @@ const createOrder = async (req, res) => {
             ...(slot ? { deliverySlot: slot } : {}),
             paymentMethod,
             ...(idempotency.key ? { idempotencyKey: idempotency.key, requestHash: idempotency.hash } : {}),
-            paymentStatus: online ? "payment_pending" : "cod_pending",
+            paymentStatus: paymentMethod === "Cash on Delivery" ? "cod_pending" : "payment_pending",
             status: "pending",
             expiresAt: online ? new Date(Date.now() + settings.PAYMENT_HOLD_MINUTES * 60 * 1000) : undefined,
             statusHistory: [historyEntry("pending", "customer", online ? "Order placed, waiting for payment" : "Order placed")],
@@ -239,7 +245,9 @@ const myOrders = async (req, res) => {
         const orders = await Order.find({ user: req.user._id })
             .sort({ createdAt: -1 })
             .populate("orderItems.productId", "name price imageUrl");
-        res.status(200).json({ orders });
+        res.status(200).json({
+            orders: orders.map((order) => ({ ...order.toJSON(), canCancel: customerCanCancel(order), cancelUntil: cancelDeadline(order) })),
+        });
     } catch (error) {
         console.error("myOrders failed:", error);
         res.status(500).json({ message: "Could not load your orders" });
@@ -269,7 +277,7 @@ const getOrderById = async (req, res) => {
         ]);
 
         const isOwner = String(order.user?._id || order.user) === String(req.user._id);
-        res.json({ order, canCancel: isOwner && CUSTOMER_CANCELLABLE.includes(order.status) });
+        res.json({ order, canCancel: isOwner && customerCanCancel(order) });
     } catch (error) {
         console.error("getOrderById failed:", error);
         res.status(500).json({ message: "Could not load the order" });
@@ -287,6 +295,12 @@ const cancelMyOrder = async (req, res) => {
         if (!CUSTOMER_CANCELLABLE.includes(order.status)) {
             return res.status(400).json({
                 message: order.status === "cancelled" ? "This order is already cancelled" : "Your order is already being packed or delivered. Please call the store if you need help.",
+            });
+        }
+
+        if (!withinCancelWindow(order)) {
+            return res.status(400).json({
+                message: `Orders can be cancelled only within ${settings.CANCEL_WINDOW_HOURS} hours of ordering. Please call the store if you need help.`,
             });
         }
 
@@ -378,6 +392,28 @@ const updateOrderStatus = async (req, res) => {
 
 // @desc    Admin records that a refund_pending order was refunded by hand (Razorpay dashboard)
 // @route   PUT /api/orders/:id/refunded        body: { refundId? }
+const markPaid = async (req, res) => {
+    try {
+        const filter = { _id: req.params.id, paymentMethod: "UPI QR", paymentStatus: "payment_pending" };
+        const waiting = await Order.findOne(filter);
+        if (!waiting) return res.status(409).json({ message: "This order is not waiting for a QR payment." });
+
+        // Money received for a cancelled order has to go back
+        const paymentStatus = waiting.status === "cancelled" ? "refund_pending" : "paid";
+        const order = await Order.findOneAndUpdate(
+            { ...filter, status: waiting.status },
+            { $set: { paymentStatus, paidAt: new Date() } },
+            { returnDocument: "after" }
+        );
+        if (!order) return res.status(409).json({ message: "The order just changed. Please refresh and try again." });
+        res.json({ order });
+    } catch (error) {
+        console.error("markPaid failed:", error);
+        res.status(500).json({ message: "Something went wrong. Please try again." });
+    }
+};
+
+// @desc    Admin records a refund
 const markRefunded = async (req, res) => {
     try {
         // Refunds are always for the whole order: refuse an amount or quantity rather than ignore it
@@ -447,6 +483,7 @@ const reorder = async (req, res) => {
 
 module.exports = {
     createOrder, quoteOrder, myOrders, getOrders, getOrderById,
-    cancelMyOrder, updateOrderStatus, markRefunded, reorder,
+    cancelMyOrder, updateOrderStatus, markPaid,
+    markRefunded, reorder,
     ORDER_STATUSES,
 };

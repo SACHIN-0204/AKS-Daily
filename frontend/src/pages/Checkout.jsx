@@ -32,6 +32,7 @@ const Checkout = () => {
   const [address, setAddress] = useState(emptyAddress);
   const [phone, setPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash on Delivery");
+  const [editingAddress, setEditingAddress] = useState(false);
   const [studentBypass, setStudentBypass] = useState(false);
   const [requote, setRequote] = useState(0); // bump to fetch a fresh total
 
@@ -79,6 +80,7 @@ const Checkout = () => {
 
   const chooseAddress = (value) => {
     setAddressChoice(value);
+    setEditingAddress(false);
     if (value === NEW_ADDRESS) return setAddress(emptyAddress());
     const a = savedAddresses.find((x) => x._id === value);
     if (a) {
@@ -108,7 +110,8 @@ const Checkout = () => {
         if (!alive) return;
         const days = d.days || [];
         setSlotDays(days);
-        setSlotId((current) => (days.some((day) => day.slots.some((s) => s.id === current)) ? current : ""));
+        // Keep the chosen slot if it is still open, otherwise preselect the earliest one
+        setSlotId((current) => (days.some((day) => day.slots.some((s) => s.id === current)) ? current : days[0]?.slots[0]?.id || ""));
       })
       .catch(() => alive && setSlotDays([]));
     return () => { alive = false; };
@@ -147,7 +150,7 @@ const Checkout = () => {
 
   const finish = (order, online) => {
     dispatch(clearToCart());
-    navigate("/order-success", { state: { orderId: order._id, orderNumber: order.orderNumber, online } });
+    navigate("/order-success", { state: { orderId: order._id, orderNumber: order.orderNumber, online, qr: order.paymentMethod === "UPI QR" } });
   };
 
   const pay = async (order) => {
@@ -235,8 +238,8 @@ const Checkout = () => {
           <PhoneLogin heading={t("checkout.verifyHeading")} hint={t("checkout.verifyHint")} />
           <p style={{ marginTop: 16 }}>
             {t("checkout.preferEmail")} <Link to="/login" state={{ from: "/checkout" }}>{t("checkout.loginEmail")}</Link>
-            <p><Link to="/contact" className="contact-link">{t("checkout.contact")}</Link></p> 
           </p>
+          <p><Link to="/contact" className="contact-link">{t("checkout.contact")}</Link></p>
           <Link to="/cart" className="back-link">{t("checkout.backToCart")}</Link>
         </div>
       </div>
@@ -250,6 +253,12 @@ const Checkout = () => {
       ? t("checkout.payNow", { total: money(pendingOrder.totalPrice) })
       : paymentMethod === "Razorpay" ? t("checkout.placePay") : t("checkout.place");
   const slotsMissing = config.slotsEnabled && slotDays !== null && slotDays.length === 0;
+
+  // A complete saved address is shown as a summary. The fields open if something needs fixing.
+  const showSummary = addressChoice !== NEW_ADDRESS && !editingAddress && pinState !== "no" && /^[6-9]\d{9}$/.test(phone);
+  const upiLink = quote && STORE.upiId
+    ? `upi://pay?pa=${encodeURIComponent(STORE.upiId)}&pn=${encodeURIComponent(STORE.name)}&am=${Number(quote.totalPrice).toFixed(2)}&cu=INR`
+    : "";
 
   return (
     <div className="product-detail-page">
@@ -272,6 +281,19 @@ const Checkout = () => {
             </div>
           )}
 
+          {showSummary ? (
+            <div className="form-group">
+              <p>
+                <strong>{address.fullName}</strong><br />
+                {address.street}, {address.city}, {address.state} {address.zipCode}<br />
+                {phone}
+              </p>
+              {!pendingOrder && (
+                <button type="button" className="back-link" onClick={() => setEditingAddress(true)}>{t("checkout.editAddress")}</button>
+              )}
+            </div>
+          ) : (
+          <>
           <div className="form-group">
             <label htmlFor="co-name">{t("checkout.fullName")}</label>
             <input id="co-name" required minLength={2} maxLength={80} value={address.fullName} onChange={setField("fullName")} disabled={Boolean(pendingOrder)} />
@@ -300,6 +322,8 @@ const Checkout = () => {
             {pinState === "ok" && <small style={{ color: "#1f8a43" }}>{t("checkout.pinOk")}</small>}
             {pinState === "no" && <small style={{ color: "#c0392b" }}>{t("checkout.pinNo")}</small>}
           </div>
+          </>
+          )}
 
           {config.slotsEnabled && (
             <div className="form-group">
@@ -328,9 +352,26 @@ const Checkout = () => {
             </label>
             <br />
             <label>
-              <input type="radio" name="pay" checked={paymentMethod === "Razorpay"} onChange={() => setPaymentMethod("Razorpay")} disabled={Boolean(pendingOrder)} /> {t("checkout.online")}
+              <input type="radio" name="pay" checked={paymentMethod === "UPI QR"} onChange={() => setPaymentMethod("UPI QR")} disabled={Boolean(pendingOrder)} /> {t("checkout.upiQr")}
             </label>
+            {config.razorpayEnabled && (
+              <>
+                <br />
+                <label>
+                  <input type="radio" name="pay" checked={paymentMethod === "Razorpay"} onChange={() => setPaymentMethod("Razorpay")} disabled={Boolean(pendingOrder)} /> {t("checkout.online")}
+                </label>
+              </>
+            )}
           </div>
+
+          {paymentMethod === "UPI QR" && quote && (
+            <div style={{ textAlign: "center" }}>
+              <img src={STORE.upiQrImage} alt={t("checkout.qrAlt")} style={{ width: 220, maxWidth: "100%" }} />
+              <p><strong>{t("checkout.payExactly", { total })}</strong></p>
+              {upiLink && <p><a href={upiLink}>{t("checkout.openUpi")}</a></p>}
+              <p><small>{t("checkout.qrNote")}</small></p>
+            </div>
+          )}
 
           <StudentDiscount token={token} checked={studentBypass} onToggle={setStudentBypass} onVerified={() => setRequote((n) => n + 1)} />
 
@@ -347,6 +388,9 @@ const Checkout = () => {
 
         <aside className="cart-summary-card">
           <h3>{t("checkout.summary")}</h3>
+          {cartItems.map((item) => (
+            <div className="summary-row" key={item._id}><span>{item.name}</span><span>× {item.quantity}</span></div>
+          ))}
           {quote ? (
             <>
               <div className="summary-row"><span>{t("checkout.itemsLine")}</span><span>{money(quote.itemsTotal)}</span></div>

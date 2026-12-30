@@ -5,6 +5,7 @@ import { STORE } from "../config/store";
 // only place that enforces them. Until it answers (or if it fails), the display text
 // in config/store.js is used. The checkout total always comes from the server quote.
 const FALLBACK = {
+  googleClientId: "",
   deliveryFee: STORE.deliveryFee,
   freeDeliveryAbove: 0,
   studentDiscountPercent: STORE.studentDiscountPercent,

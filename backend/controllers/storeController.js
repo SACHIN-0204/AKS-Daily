@@ -4,6 +4,7 @@ const { slotsEnabled, getAvailableSlots, serviceAreaEnabled, isServiceable } = r
 // Public store rules the browser needs for display. The server still enforces every one of them.
 const getConfig = (req, res) => {
     res.json({
+        googleClientId: process.env.GOOGLE_CLIENT_ID || "",
         deliveryFee: settings.DELIVERY_FEE,
         freeDeliveryAbove: settings.FREE_DELIVERY_ABOVE,
         studentDiscountPercent: settings.STUDENT_DISCOUNT_PERCENT,
