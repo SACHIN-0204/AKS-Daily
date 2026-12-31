@@ -97,28 +97,6 @@
     width: 100%;
 }
 
-/* ================= LOGOUT BUTTON ================= */
-
-.btn-logout {
-    background: #ef4444;
-    color: white;
-    border: none;
-    padding: 10px 22px;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 15px;
-    font-weight: 600;
-    transition: .3s;
-    box-shadow: 0 4px 12px rgba(0,0,0,.25);
-}
-
-.btn-logout:hover {
-    background: #dc2626;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 18px rgba(0,0,0,.35);
-}
-
-
 /* ================= RESPONSIVE ================= */
 
 @media(max-width:768px){
@@ -169,8 +147,7 @@
         width:100%;
     }
 
-    .navbar-links a,
-    .btn-logout{
+    .navbar-links a{
         width:100%;
         text-align:center;
     }
@@ -200,10 +177,6 @@
         width:22px;
     }
 
-    .btn-logout{
-        padding:12px 16px;
-    }
-
 }
 
 /* ================= ACCESSIBILITY ================= */
@@ -227,9 +200,62 @@
     }
 }
 
-/* Search bar */
-.navbar-search-row {
-    padding-top: 40px;
+/* ================= ADDRESS + SEARCH ================= */
+.navbar { column-gap: 24px; justify-content: flex-start; }
+
+.navbar-brand { flex: none; }
+
+.navbar-links { flex: none; margin-left: auto; }
+
+.navbar .navbar-address {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 210px;
+    min-height: 44px;
+    color: #1b1b1f;
+}
+
+.navbar-address svg { flex: none; width: 22px; height: 22px; color: #1f8a43; }
+
+.navbar-address-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+
+.navbar-address-label { font-size: 12px; color: #6b6b6b; }
+
+.navbar-address-place {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.navbar-address:hover .navbar-address-place { color: #1f8a43; }
+
+.navbar-address:focus-visible { outline: 2px solid #1f8a43; outline-offset: 3px; border-radius: 6px; }
+
+.navbar-search { flex: 1; min-width: 0; }
+
+.navbar .navbar-search .searchbar-wrap { max-width: 620px; }
+
+/* not enough room for one row: search drops to its own full-width line */
+@media (max-width: 1200px) {
+    .navbar { flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; }
+    .navbar-search { order: 1; flex-basis: 100%; }
+    .navbar .navbar-search .searchbar-wrap { max-width: none; }
+}
+
+/* phones: logo, address, menu button / search / menu links */
+@media (max-width: 768px) {
+    .navbar { flex-direction: row; align-items: center; gap: 10px; }
+    .navbar .navbar-address { flex: 1; max-width: none; }
+    .navbar-toggle { margin-left: auto; }
+    .navbar-links { order: 2; flex-basis: 100%; margin-left: 0; }
+}
+
+@media (max-width: 480px) {
+    .navbar .navbar-logo { height: 30px; }
 }
 
 
@@ -283,3 +309,54 @@
  
 
 
+
+/* ================= ICON ACTIONS ================= */
+.navbar-links { gap: 14px; }
+
+.navbar .navbar-links .navbar-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #444;
+    cursor: pointer;
+}
+
+.navbar .navbar-links .navbar-icon::after { content: none; }
+
+.navbar-icon svg { width: 24px; height: 24px; }
+
+.navbar .navbar-links .navbar-icon:hover { background: #e7efe9; color: #1f8a43; }
+
+.navbar .navbar-links .navbar-logout:hover { background: #fdecec; color: #dc2626; }
+
+.navbar .navbar-links .navbar-icon:focus-visible { outline: 2px solid #1f8a43; outline-offset: 2px; }
+
+.navbar-badge {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: #f97316;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
+    text-shadow: none;
+}
+
+/* phone menu: the icons sit in one row */
+@media (max-width: 768px) {
+    .navbar .navbar-links.open { flex-direction: row; flex-wrap: wrap; justify-content: space-around; }
+    .navbar .navbar-links li { width: auto; }
+}

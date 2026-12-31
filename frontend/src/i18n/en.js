@@ -18,6 +18,7 @@ const en = {
   'nav.logoAlt': 'AKS Daily logo',
   'nav.toggleMenu': 'Toggle menu',
   'nav.shop': 'Shop',
+  'nav.deliverTo': 'Deliver to',
   'nav.cart': 'Cart ({count})',
   'nav.hi': 'Hi, {name}',
   'nav.admin': 'Admin',

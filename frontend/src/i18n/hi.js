@@ -19,6 +19,7 @@ const hi = {
   'nav.logoAlt': 'एकेएस डेली का लोगो',
   'nav.toggleMenu': 'मेन्यू खोलें या बंद करें',
   'nav.shop': 'दुकान',
+  'nav.deliverTo': 'डिलीवरी का पता',
   'nav.cart': 'कार्ट ({count})',
   'nav.hi': 'नमस्ते, {name}',
   'nav.admin': 'एडमिन',
