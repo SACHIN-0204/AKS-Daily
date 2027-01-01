@@ -1,0 +1,15 @@
+.wa-order { display: flex; flex-direction: column; gap: 10px; text-align: center; }
+
+/* Dark WhatsApp green keeps white text readable */
+.wa-button {
+  display: block; box-sizing: border-box; width: 100%; padding: 11px 16px;
+  border: 0; border-radius: 8px; background: #075e54; color: #fff;
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+.wa-button:hover { background: #054c44; }
+.wa-button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.wa-qr summary { cursor: pointer; color: #075e54; font-weight: 600; }
+.wa-qr img { display: block; max-width: 100%; height: auto; margin: 10px auto 0; border-radius: 8px; }
+.wa-qr p { margin: 6px 0; font-size: 0.85rem; color: #4b5563; }
+.wa-qr a { color: #075e54; }

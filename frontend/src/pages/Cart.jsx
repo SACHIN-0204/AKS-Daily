@@ -6,6 +6,7 @@ import { useCartStock } from "../hooks/useCartStock";
 import { deliveryFeeFor, useStoreConfig } from "../hooks/useStoreConfig";
 import { optimizeImage } from "../utils/image";
 import { useT } from "../i18n/LanguageContext";
+import WhatsAppOrder from "../components/WhatsAppOrder";
 import "../styles/product.css";
 
 const Cart = () => {
@@ -48,6 +49,7 @@ const Cart = () => {
         <div className="product-detail-card">
           <p>{t('cart.empty')}</p>
           <Link to="/shop" className="view-details-button">{t('common.continueShopping')}</Link>
+          <WhatsAppOrder />
         </div>
       ) : (
         <>
@@ -129,6 +131,7 @@ const Cart = () => {
               ) : (
                 <Link to="/checkout" className="view-details-button">{t('cart.checkout')}</Link>
               )}
+              <WhatsAppOrder items={cartItems} deliveryFee={deliveryFee} disabled={hasIssues} />
             </div>
           </div>
         </>

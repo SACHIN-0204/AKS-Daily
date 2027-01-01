@@ -7,6 +7,11 @@ export const STORE = {
     phone: "+91 7489001579",
     phoneHref: "tel:+917489001579",
     address: "Ambamoliya, Indore, Madhya Pradesh, India",
+    // WhatsApp ordering. The number (country code, digits only) receives cart orders;
+    // the link and QR come from the WhatsApp Business app.
+    whatsappNumber: "917489001579",
+    whatsappLink: "https://wa.me/message/FPUUARYK4UOTI1",
+    whatsappQrImage: "/whatsapp-qr.jpg",
     // Shop payment QR: put your QR image in frontend/public with this name
     upiQrImage: "/shop-qr.png",
     // Optional, for example "yourshop@okbank". Adds a "pay in UPI app" link for customers on their phone.

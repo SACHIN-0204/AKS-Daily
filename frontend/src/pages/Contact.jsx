@@ -2,6 +2,7 @@ import React, { useContext, useState } from "react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import InfoPage from "../components/InfoPage";
+import WhatsAppOrder from "../components/WhatsAppOrder";
 import { STORE } from "../config/store";
 
 const SUBJECTS = [
@@ -79,6 +80,13 @@ const Contact = () => {
                         <div>
                             <h3>Call us</h3>
                             <a href={STORE.phoneHref}>{STORE.phone}</a>
+                        </div>
+                    </div>
+                    <div className="contact-card">
+                        <div className="contact-card-icon" aria-hidden="true">💬</div>
+                        <div>
+                            <h3>WhatsApp</h3>
+                            <WhatsAppOrder />
                         </div>
                     </div>
                     <div className="contact-card">

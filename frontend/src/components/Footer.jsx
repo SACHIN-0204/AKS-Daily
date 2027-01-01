@@ -66,6 +66,9 @@ const Footer = () => {
                             <a href={STORE.phoneHref}>{STORE.phone}</a>
                         </p>
                         <p>
+                            <a href={STORE.whatsappLink} target="_blank" rel="noopener noreferrer">{t("wa.chat")}</a>
+                        </p>
+                        <p>
                             <span className="contact-label">{t("footer.address")}</span>
                             {STORE.address}
                         </p>

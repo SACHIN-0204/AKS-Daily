@@ -147,6 +147,15 @@ const en = {
   'bar.viewCart': 'View cart →',
 
   // ---- cart
+  'wa.order': 'Order on WhatsApp',
+  'wa.showQr': 'Show WhatsApp QR code',
+  'wa.qrAlt': 'QR code to chat with AKS Daily on WhatsApp',
+  'wa.qrNote': 'Scan with your phone to chat with us.',
+  'wa.qrNoteCart': 'Scanning opens a chat only. Your cart is not sent, so use the order button for that.',
+  'wa.chat': 'Chat on WhatsApp',
+  'wa.msgIntro': 'Hello AKS Daily, I would like to order:',
+  'wa.msgName': 'Name',
+  'wa.msgAddress': 'Delivery address',
   'cart.title': 'Your Cart',
   'cart.empty': 'Your cart is empty.',
   'cart.issue.reduced': 'Only {available} of "{name}" left. Your quantity will be reduced.',
